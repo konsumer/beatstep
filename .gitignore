@@ -4,3 +4,4 @@ node_modules
 dist/
 dumps/
 firmware/build/
+__pycache__/

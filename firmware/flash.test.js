@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import easymidi from 'easymidi'
 import { flash } from '../src/flash.js'
-import { checkLed, readImage } from '../src/led.js'
+import { FLASH, checkLed, extendFrames, joinFrames, readImage, sum16, writeImage } from '../src/led.js'
 
 const led = readFileSync(new URL('./build/stock-1.2.0.3.led', import.meta.url), 'ascii').trim()
 const HELLO = '5a576e283c4e3c'
@@ -80,6 +80,33 @@ test('flashes the whole image, and retries a refused frame', options, async () =
   assert.equal(progress, 1)
   assert.ok(logs.some((l) => l.startsWith('Unplug')))
   assert.ok(device.flash.subarray(0x2000).equals(readImage(checkLed(led))))
+})
+
+// put something in the pages that stock leaves blank
+function bigLed(end) {
+  const image = readImage(checkLed(led))
+  for (let a = 0x0800ca60; a < end; a++) image[a - FLASH - 0x2000] = a % 251
+  image.writeUInt16LE(sum16(image.subarray(0, -2)), image.length - 2)
+  const frames = extendFrames(checkLed(led), end)
+  writeImage(frames, image)
+  return { image, frames, led: joinFrames(frames) }
+}
+
+test('can send the pages that stock leaves blank', () => {
+  for (const end of [0x0800ca61, 0x0800cc00, 0x0800cc01, 0x0800d000, 0x0800d400]) {
+    const big = bigLed(end)
+    assert.ok(readImage(checkLed(big.led)).equals(big.image))
+    assert.equal(Math.max(...big.frames.map((f) => f.length)), 1037) // same as stock
+  }
+  assert.throws(() => extendFrames(checkLed(led), 0x0800d401), /no room/)
+})
+
+test('flashes pages that stock leaves blank', options, async () => {
+  const { device, unplug } = pretendBeatStep()
+  const big = bigLed(0x0800d400)
+  await flash(big.led, { log: () => {} })
+  unplug()
+  assert.ok(device.flash.subarray(0x2000).equals(big.image))
 })
 
 test('stops on a fatal answer', options, async () => {

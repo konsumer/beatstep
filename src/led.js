@@ -75,6 +75,44 @@ export function writeImage(frames, image) {
   for (const f of frames) f.writeUInt16LE(sum16(f.subarray(0, -2)), f.length - 2)
 }
 
+// Stock doesn't send the blank pages at the end of the app, so writeImage can't put anything in them.
+// This makes frames that send every page before `end`, using the same commands & sizes as stock:
+// a page is a frame that programs the last page & erases this one, then a frame with its data.
+// Others have flashed files like this to a real BeatStep: https://github.com/doctea/original-beatstep-firmware-fixes
+export function extendFrames(frames, end) {
+  const PAGE = 0x400
+  const last = frames.at(-1)
+  const all = commands(last)
+  const trailer = last.subarray(all.at(-1).p, -2)
+  const sent = all.filter((c) => c.cmd === CMD_PROGRAM).map((c) => c.address)
+  const [done, partial] = sent
+  const checksumPage = APP_END - PAGE
+  if (sent.length !== 3 || sent[2] !== checksumPage || partial !== done + PAGE) throw new Error('This is not laid out like the stock firmware')
+  if (end > FLASH + checksumPage) throw new Error('There is no room for this: the last page is only for the checksum')
+
+  const command = (cmd, address, length) => {
+    const out = Buffer.alloc(6 + (cmd === CMD_BUFFER ? length : 0))
+    out[0] = cmd
+    out.writeUIntBE(address, 1, 3)
+    out.writeUInt16BE(length, 4)
+    return out
+  }
+  const frame = (...parts) => Buffer.concat([last.subarray(0, 4), ...parts, Buffer.alloc(2)])
+  const nothing = Buffer.alloc(1)
+
+  const out = frames.slice(0, -1)
+  let page = done
+  while (page + PAGE < end - FLASH) {
+    out.push(frame(command(CMD_PROGRAM, page, PAGE), command(CMD_ERASE, page + PAGE, PAGE), nothing))
+    out.push(frame(command(CMD_BUFFER, 0, PAGE), nothing))
+    page += PAGE
+  }
+  const blank = []
+  for (let p = page + PAGE; p < APP_END; p += PAGE) blank.push(command(CMD_ERASE, p, PAGE))
+  out.push(frame(command(CMD_PROGRAM, page, PAGE), ...blank, command(CMD_BUFFER, PAGE - 2, 2), command(CMD_PROGRAM, checksumPage, PAGE), trailer))
+  return out
+}
+
 // throws unless this is a complete, undamaged BeatStep image that only touches the app, so never the bootloader
 export function checkLed(hex) {
   if (!/^([0-9a-f]{2})+$/i.test(hex)) throw new Error('Not a .led file')

@@ -59,7 +59,7 @@ Commands have more options. If you want to know more about it, run `beatstep <co
 
 ### firmware
 
-`flash` installs a `.led` firmware file, without Arturia's MIDI Control Center. See [firmware](firmware/README.md).
+`flash` installs a `.led` firmware file, without Arturia's MIDI Control Center. There is also an experimental version of the sequencer that runs on the BeatStep itself, without a computer. See [firmware](firmware/README.md).
 
 ### interaction
 

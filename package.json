@@ -12,8 +12,10 @@
     "fmt": "npx -y prettier -w .",
     "firmware:stock": "node firmware/build.js",
     "firmware:probe": "node firmware/build.js firmware/probe.c",
+    "firmware:sequencer": "node firmware/build.js firmware/sequencer.c",
     "firmware:flash": "node src/cli.js flash",
-    "firmware:test": "npm run firmware:stock && node --test firmware/flash.test.js"
+    "firmware:test": "npm run firmware:stock && node --test firmware/flash.test.js",
+    "firmware:emulate": "npm run firmware:sequencer && python3 -m venv firmware/build/venv && firmware/build/venv/bin/pip install -q unicorn==2.1.4 && firmware/build/venv/bin/python firmware/sequencer_test.py"
   },
   "bin": {
     "beatstep": "src/cli.js"

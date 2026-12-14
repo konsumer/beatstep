@@ -2,16 +2,22 @@
 //
 //   node firmware/build.js                  just download + verify the stock file
 //   node firmware/build.js firmware/probe.c compile a patch into build/probe.led
+//
+// Each patch has a linker script next to it. In there, `patch_start` is where the code goes, and
+// `hook_<address> = function` makes the stock `bl` instruction at that address call our function.
 
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { APP_START, FLASH, checkLed, joinFrames, readImage, sum16, writeImage } from '../src/led.js'
+import { APP_START, FLASH, checkLed, extendFrames, joinFrames, readImage, sum16, writeImage } from '../src/led.js'
 
 const URL_STOCK = 'https://www.arturia.com/api/download/products/beatstep/firmware/BeatStep_Firmware_Update_1_2_0_3.led'
 const SHA_STOCK = 'be53b8e88fb08920246f8a97d4c208f6ababe10c73c7c76ccfe53a30e09ac22b'
+
+// where stock's code ends, the rest of the app is blank
+const STOCK_END = 0x0800ca60
 
 const here = dirname(fileURLToPath(import.meta.url))
 const build = join(here, 'build')
@@ -41,11 +47,23 @@ function compile(source) {
   const name = basename(source, '.c')
   const [obj, elf, bin] = ['o', 'elf', 'bin'].map((e) => join(build, `${name}.${e}`))
   const run = (tool, ...args) => execFileSync(llvm(tool), args, { stdio: ['ignore', 'pipe', 'inherit'] }).toString()
-  run('clang', '--target=thumbv7m-none-eabi', '-mcpu=cortex-m3', '-mthumb', '-Os', '-Wall', '-Werror', '-ffreestanding', '-fno-pic', '-fno-unwind-tables', '-c', source, '-o', obj)
+  run('clang', '--target=thumbv7m-none-eabi', '-mcpu=cortex-m3', '-mthumb', '-Os', '-Wall', '-Werror', '-ffreestanding', '-fno-builtin', '-fno-pic', '-fno-unwind-tables', '-c', source, '-o', obj)
   run('ld.lld', '-T', source.replace(/\.c$/, '.ld'), obj, '-o', elf)
   run('llvm-objcopy', '-O', 'binary', '--only-section=.patch', elf, bin)
-  const entry = run('llvm-nm', elf).match(/^([0-9a-f]+) \w patch_entry$/m)
-  return { address: parseInt(entry[1], 16) & ~1, code: readFileSync(bin) }
+  const symbols = [...run('llvm-nm', elf).matchAll(/^([0-9a-f]+) \w (\w+)$/gm)].map(([, value, symbol]) => [symbol, parseInt(value, 16) & ~1])
+  const hooks = symbols.filter(([symbol]) => symbol.startsWith('hook_')).map(([symbol, target]) => ({ address: parseInt(symbol.slice(5), 16), target }))
+  return { address: Object.fromEntries(symbols).patch_start, code: readFileSync(bin), hooks }
+}
+
+// the thumb-2 instruction to call target from address
+function bl(address, target) {
+  const offset = target - (address + 4)
+  const s = offset < 0 ? 1 : 0
+  const j = (bit) => ((offset >> bit) & 1) ^ s ^ 1
+  const out = Buffer.alloc(4)
+  out.writeUInt16LE(0xf000 | (s << 10) | ((offset >> 12) & 0x3ff), 0)
+  out.writeUInt16LE(0xd000 | (j(23) << 13) | (j(22) << 11) | ((offset >> 1) & 0x7ff), 2)
+  return out
 }
 
 const stock = await getStock()
@@ -53,11 +71,19 @@ console.log(`Stock firmware OK: ${stockFile}`)
 
 const source = process.argv[2]
 if (source) {
-  const frames = checkLed(stock)
+  let frames = checkLed(stock)
   const image = readImage(frames)
+  writeFileSync(stockFile.replace(/\.led$/, '.image.bin'), image)
 
-  const { address, code } = compile(source)
-  code.copy(image, address - FLASH - APP_START)
+  const { address, code, hooks } = compile(source)
+  const at = (a) => a - FLASH - APP_START
+  for (const hook of hooks) {
+    const isBl = (image.readUInt16LE(at(hook.address)) & 0xf800) === 0xf000 && (image.readUInt16LE(at(hook.address) + 2) & 0xd000) === 0xd000
+    if (!isBl) throw new Error(`There is no bl to hook at 0x${hook.address.toString(16)}`)
+    bl(hook.address, hook.target).copy(image, at(hook.address))
+  }
+  code.copy(image, at(address))
+  if (address + code.length > STOCK_END) frames = extendFrames(frames, address + code.length)
   image.writeUInt16LE(sum16(image.subarray(0, -2)), image.length - 2)
   writeImage(frames, image)
 
@@ -66,5 +92,5 @@ if (source) {
   const out = join(build, `${basename(source, '.c')}.led`)
   writeFileSync(out, led)
   writeFileSync(out.replace(/\.led$/, '.image.bin'), image)
-  console.log(`Patched ${code.length} bytes at 0x${address.toString(16).padStart(8, '0')}: ${out}`)
+  console.log(`Patched ${hooks.length} calls, and ${code.length} bytes at 0x${address.toString(16).padStart(8, '0')}: ${out}`)
 }
