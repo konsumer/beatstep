@@ -3,8 +3,8 @@ import chalk from 'chalk'
 import { promises as fs } from 'fs'
 import easymidi from 'easymidi'
 
-import { BeatStep, pads, controls } from './BeatStep'
-import setup from './setup'
+import { BeatStep, pads, controls } from './BeatStep.js'
+import setup from './setup.js'
 
 // save the song
 async function saveSong (song, songFile) {
