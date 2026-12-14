@@ -8,7 +8,6 @@
   },
   "scripts": {
     "start": "node src/cli.js seq",
-    "build:cli": "microbundle --entry=src/cli.js --target node --output=dist/cli.js --no-sourcemap && pkg --out-path dist/cli -t node12-linux-x64,node12-macos-x64,node12-win-x64 dist/cli.js",
     "test": "node src/test.js",
     "fmt": "npx -y prettier -w .",
     "firmware:stock": "node firmware/build.js",
@@ -35,13 +34,9 @@
     "chalk": "^3.0.0",
     "easymidi": "^3.2.0",
     "find-config": "^1.0.0",
-    "lodash": "^4.17.20",
+    "lodash": "^4.18.1",
     "scale-number-range": "^1.0.3",
     "yargs": "^16.1.0"
-  },
-  "devDependencies": {
-    "microbundle": "^0.12.4",
-    "pkg": "^4.4.9"
   },
   "files": [
     "src"
