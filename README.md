@@ -12,9 +12,11 @@ The Arturia BeatStep is a really nice-feeling device, that is pretty cheap (~$10
 
 It starts a virtual midi device that can be plugged into other software.
 
-> **IMPORTANT** Using the sequencer will set your device up with specifc mappings and stuff, so make sure to back up your beatstep settings in the MIDI Control Center (from Arturia) program, or use `STORE`/`RECALL` buttons on device, or use `save`/`load` in CLI, if you care about them.
+> **IMPORTANT** Using the sequencer will set your device up with specifc mappings and stuff, so make sure to run `beatstep backup <file>` first, if you care about them.
 
 ## installation
+
+You need Node 18 or newer.
 
 ```bash
 npm i -g beatstep
@@ -34,10 +36,15 @@ npx beatstep list
 beatstep <command>
 
 Commands:
-  beatstep load <file>  Load a .beatstep preset file
-  beatstep save <file>  Save a .beatstep preset file
-  beatstep list         List MIDI devices
-  beatstep seq          Start sequencer
+  beatstep load <file>     Load a .beatstep preset file
+  beatstep save <file>     Save the current settings to a .beatstep preset file
+  beatstep backup <file>   Save all 16 memories and the current settings to a
+                           file
+  beatstep restore <file>  Replace all 16 memories and the current settings with
+                           a backup
+  beatstep flash <file>    Flash a .led firmware file
+  beatstep list            List MIDI devices
+  beatstep seq             Start sequencer
 
 Options:
   --help     Show help                                                 [boolean]
@@ -45,6 +52,14 @@ Options:
 ```
 
 Commands have more options. If you want to know more about it, run `beatstep <command> --help`
+
+### backup
+
+`backup` saves all 16 memories, and the current settings. `restore` replaces them all, and reads each one back to check it. Stop the BeatStep's sequencer and anything that's sending it MIDI first. It doesn't include pad calibration (the BeatStep can't send that), or the firmware itself.
+
+### firmware
+
+`flash` installs a `.led` firmware file, without Arturia's MIDI Control Center. See [firmware](firmware/README.md).
 
 ### interaction
 

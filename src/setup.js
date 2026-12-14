@@ -1,4 +1,4 @@
-import { controls } from './BeatStep'
+import { controls } from './BeatStep.js'
 
 // this is an inlined .beatstep file
 const settings = {

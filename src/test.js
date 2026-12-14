@@ -3,8 +3,8 @@
 import chalk from 'chalk'
 import { getOutputs, getInputs } from 'easymidi'
 
-import { BeatStep, hex } from './BeatStep'
-import setup from './setup'
+import { BeatStep, hex } from './BeatStep.js'
+import setup from './setup.js'
 
 const handler = ({ _type, bytes, ...params }) => {
   console.log(chalk.green(_type))

@@ -2,20 +2,23 @@
   "name": "beatstep",
   "version": "0.0.8",
   "description": "Intercept beatstep and make it work in different ways",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
-    "start": "node -r esm src/cli.js seq",
-    "build:cli": "microbundle --entry=src/cli.js --target node --output=dist/cli.js --no-sourcemap && pkg --out-path dist/cli -t node12-linux-x64,node12-macos-x64,node12-win-x64 dist/cli.js",
-    "build:lib": "microbundle --no-sourcemap --target node",
-    "prepublishOnly": "npm run build:lib",
-    "test": "node -r esm src/test"
+    "start": "node src/cli.js seq",
+    "test": "node src/test.js",
+    "fmt": "npx -y prettier -w .",
+    "firmware:stock": "node firmware/build.js",
+    "firmware:probe": "node firmware/build.js firmware/probe.c",
+    "firmware:flash": "node src/cli.js flash",
+    "firmware:test": "npm run firmware:stock && node --test firmware/flash.test.js"
   },
   "bin": {
     "beatstep": "src/cli.js"
   },
-  "source": "src/BeatStep.js",
-  "main": "dist/BeatStep.js",
-  "module": "dist/BeatStep.module.js",
-  "unpkg": "dist/BeatStep.umd.js",
+  "main": "src/BeatStep.js",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/konsumer/beatstep.git"
@@ -29,22 +32,13 @@
   "homepage": "https://github.com/konsumer/beatstep#readme",
   "dependencies": {
     "chalk": "^3.0.0",
-    "easymidi": "^1.0.3",
-    "esm": "^3.2.25",
+    "easymidi": "^3.2.0",
     "find-config": "^1.0.0",
-    "lodash": "^4.17.20",
+    "lodash": "^4.18.1",
     "scale-number-range": "^1.0.3",
     "yargs": "^16.1.0"
   },
-  "devDependencies": {
-    "microbundle": "^0.12.4",
-    "pkg": "^4.4.9"
-  },
   "files": [
-    "dist/BeatStep.js",
-    "dist/BeatStep.module.js",
-    "dist/BeatStep.umd.js",
-    "src/sequencer.js",
-    "src/BeatStep.js"
+    "src"
   ]
 }

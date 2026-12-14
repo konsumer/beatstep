@@ -1,5 +1,7 @@
 import { Input, Output } from 'easymidi'
-const { isEqual } = require('lodash')
+import isEqual from 'lodash/isEqual.js'
+
+import { readSettings } from './backup.js'
 
 export const controls = {
   VOLUME: 0x30,
@@ -115,19 +117,48 @@ export class BeatStep {
     this.output && this.output.close()
   }
 
-  // get a beatstep param.
-  get (pp, cc) {
-    return new Promise((resolve, reject) => {
+  // get a beatstep param. The stock firmware sometimes loses SysEx, so this asks again if there's no answer
+  async get (pp, cc, tries = 5) {
+    for (let i = 0; i < tries; i++) {
+      const value = await this.ask(pp, cc)
+      if (value !== undefined) {
+        return value
+      }
+    }
+    throw new Error(`The BeatStep did not answer (param ${hex(pp)}, control ${hex(cc)})`)
+  }
+
+  // ask for a param once, resolves to undefined if there's no answer in time
+  ask (pp, cc, timeout = 500) {
+    return new Promise((resolve) => {
+      const finish = value => {
+        clearTimeout(timer)
+        this.removeListener('sysex', getSysex)
+        resolve(value)
+      }
       const getSysex = params => {
         if (isEqual(params.bytes.slice(0, 10), [0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x00, pp, cc])) {
-          this.removeListener('sysex', getSysex)
-          sleep(0)
-            .then(() => resolve(params.bytes[10]))
+          finish(params.bytes[10])
         }
       }
+      const timer = setTimeout(finish, timeout)
       this.on('sysex', getSysex)
       this.send('sysex', [0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x01, 0x00, pp, cc, 0xF7])
     })
+  }
+
+  // load one of the 16 memories. There's no answer to this, so it's sent twice in case one gets lost
+  async recall (memory) {
+    for (let i = 0; i < 2; i++) {
+      this.send('sysex', [0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x05, memory, 0xF7])
+      await sleep(0.05)
+    }
+  }
+
+  // save the current settings in one of the 16 memories. It can't hear MIDI while it's writing, so this waits
+  async store (memory) {
+    this.send('sysex', [0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x06, memory, 0xF7])
+    await sleep(0.3)
   }
 
   // set a beatstep param. sleep(0) helps beatstep keep up
@@ -161,9 +192,8 @@ export class BeatStep {
   }
 
   // output a .beatstep file object
-  getPresets () {
-    const out = { device: 'BeatStep' }
-    return out
+  async getPresets () {
+    return { device: 'BeatStep', ...await readSettings(this) }
   }
 
   // apply a .beatstep file object
