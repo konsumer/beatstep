@@ -1,0 +1,353 @@
+// BeatStep hardware. Found by disassembling Arturia's firmware 1.2.0.3, see docs/hardware.md.
+
+#include "board.h"
+
+#include <string.h>
+
+#include "stm32f103.h"
+
+// Arturia's bootloader waits for an update when this is at the start of the last flash page
+#define UPDATE_FLAG_PAGE 0x0800FC00
+static const uint8_t update_flag[8] = {0x55, 0x5A, 0xA5, 0xAA, 0x59, 0x95, 0x3A, 0xA3};
+
+static volatile uint32_t ms;
+static volatile uint32_t ticks;
+static uint32_t ticks_taken;
+
+void SysTick_Handler(void) { ms++; }
+
+void TIM2_IRQHandler(void) {
+  TIM_SR(TIM2) = 0;
+  ticks++;
+}
+
+uint32_t board_ms(void) { return ms; }
+
+void board_delay_us(uint32_t us) {
+  for (uint32_t n = us * 18; n; n--) {
+    __asm volatile("nop");
+  }
+}
+
+// 8MHz crystal, PLL x9: 72MHz core, 36MHz APB1, 48MHz USB, 12MHz ADC
+static void clock_init(void) {
+  // the bootloader may already be running on the PLL, which can't change while it's in use
+  if ((RCC_CFGR & 0xC) == 0x8) {
+    RCC_CFGR &= ~3u;
+    while (RCC_CFGR & 0xC) {
+    }
+  }
+  RCC_CR &= ~(1u << 24);
+  while (RCC_CR & (1u << 25)) {
+  }
+  RCC_CR |= 1u << 16;
+  while (!(RCC_CR & (1u << 17))) {
+  }
+  FLASH_ACR = 0x12;  // 2 wait states, prefetch
+  RCC_CFGR = (7u << 18) | (1u << 16) | (2u << 14) | (4u << 8);
+  RCC_CR |= 1u << 24;
+  while (!(RCC_CR & (1u << 25))) {
+  }
+  RCC_CFGR |= 2;
+  while ((RCC_CFGR & 0xC) != 0x8) {
+  }
+
+  RCC_AHBENR |= 1u << 0;  // DMA1
+  // AFIO, GPIOA-D, ADC1, USART1
+  RCC_APB2ENR |= (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 9) | (1u << 14);
+  // TIM2, TIM3, USB
+  RCC_APB1ENR |= (1u << 0) | (1u << 1) | (1u << 23);
+
+  SYST_RVR = 72000 - 1;
+  SYST_CVR = 0;
+  SYST_CSR = 7;
+}
+
+static void gpio_init(void) {
+  // keep SWD (on JP1) but free the JTAG-only pins, and put TIM3 CH1/CH2 on PC6/PC7
+  AFIO_MAPR = (2u << 24) | (3u << 10);
+
+  // PA0-7 pads (analog), PA8 USB pull-up, PA9 MIDI out, PA10 + PA15 LED latches, PA11/12 USB
+  GPIO_BSRR(GPIOA) = (1u << 10) | (1u << 15) | (1u << (8 + 16));
+  GPIO_CRL(GPIOA) = 0x00000000;
+  GPIO_CRH(GPIOA) = 0x344443B3;
+
+  // PB0/1 pads, PB2 high (as stock), PB5 + PB8 LED latches, PB9 gate, PB10-15 panel rows
+  GPIO_BSRR(GPIOB) = (0x3Fu << 10) | (1u << 2) | (1u << 5) | (1u << 8) | (1u << (9 + 16));
+  GPIO_CRL(GPIOB) = 0x33333300;
+  GPIO_CRH(GPIOB) = 0x33333333;
+
+  // PC0-5 pads, PC6/7 CV (PWM), PC8-15 panel columns and the LED data bus
+  GPIO_BSRR(GPIOC) = 0xFF00;
+  GPIO_CRL(GPIOC) = 0xBB000000;
+  GPIO_CRH(GPIOC) = 0x88888888;
+
+  // PD2 LED latch
+  GPIO_BSRR(GPIOD) = 1u << 2;
+  GPIO_CRL(GPIOD) = 0x44444344;
+}
+
+// pad pressure, written by DMA from the ADC, which scans every pad over and over
+static volatile uint16_t pad_raw[PADS];
+
+static void pads_init(void) {
+  DMA1_CCR1 = 0;
+  DMA1_CPAR1 = ADC1_DR_ADDR;
+  DMA1_CMAR1 = (uint32_t)pad_raw;
+  DMA1_CNDTR1 = PADS;
+  // 16-bit, increment memory, circular, high priority
+  DMA1_CCR1 = (2u << 12) | (1u << 10) | (1u << 8) | (1u << 7) | (1u << 5) | 1;
+
+  // pad n is ADC channel 15-n: PC5..PC0, PB1, PB0, PA7..PA0
+  uint32_t sqr[3] = {0, 0, 15u << 20};
+  for (int rank = 0; rank < PADS; rank++) {
+    sqr[rank / 6] |= (uint32_t)(15 - rank) << (5 * (rank % 6));
+  }
+  ADC1_SQR3 = sqr[0];
+  ADC1_SQR2 = sqr[1];
+  ADC1_SQR1 = sqr[2];
+  ADC1_SMPR1 = 0x00FFFFFF;  // the slowest sample time, the pads are high impedance
+  ADC1_SMPR2 = 0x3FFFFFFF;
+  ADC1_CR1 = 1u << 8;  // scan
+
+  ADC1_CR2 = 1;  // on
+  board_delay_us(10);
+  ADC1_CR2 |= 1u << 3;  // reset calibration
+  while (ADC1_CR2 & (1u << 3)) {
+  }
+  ADC1_CR2 |= 1u << 2;  // calibrate
+  while (ADC1_CR2 & (1u << 2)) {
+  }
+  // continuous, DMA, software trigger
+  ADC1_CR2 = 1 | (1u << 1) | (1u << 8) | (7u << 17) | (1u << 20);
+  ADC1_CR2 |= 1u << 22;
+}
+
+uint16_t board_pad_raw(int pad) { return pad_raw[pad]; }
+
+static void timers_init(void) {
+  // CV: 2 PWM outputs, high and low byte of the value, mixed by the analog side
+  TIM_PSC(TIM3) = 0;
+  TIM_ARR(TIM3) = 0xFE;
+  TIM_CCMR1(TIM3) = 0x6868;
+  TIM_CCER(TIM3) = 0x11;
+  TIM_EGR(TIM3) = 1;
+  TIM_CR1(TIM3) = 0x81;
+
+  // MIDI clock: TIM2 counts at 100kHz
+  TIM_PSC(TIM2) = 720 - 1;
+  board_tempo(120);
+  TIM_EGR(TIM2) = 1;
+  TIM_SR(TIM2) = 0;
+  TIM_DIER(TIM2) = 1;
+  TIM_CR1(TIM2) = 0x81;
+  NVIC_ISER0 = 1u << IRQ_TIM2;
+}
+
+void board_tempo(int bpm) { TIM_ARR(TIM2) = 250000 / bpm - 1; }
+
+int board_take_tick(void) {
+  if (ticks == ticks_taken) {
+    return 0;
+  }
+  ticks_taken++;
+  return 1;
+}
+
+void board_cv(uint16_t value) {
+  TIM_CCR1(TIM3) = value >> 8;
+  TIM_CCR2(TIM3) = value & 0xFF;
+}
+
+void board_gate(int on) { GPIO_BSRR(GPIOB) = on ? 1u << 9 : 1u << (9 + 16); }
+
+// MIDI out jack
+
+static uint8_t din[256];
+static uint8_t din_head, din_tail;
+
+static void din_init(void) {
+  USART1_BRR = 72000000 / 31250;
+  USART1_CR1 = (1u << 13) | (1u << 3);
+}
+
+void board_din_write(uint8_t byte) {
+  if ((uint8_t)(din_head + 1) != din_tail) {
+    din[din_head++] = byte;
+  }
+}
+
+void board_poll(void) {
+  if (din_head != din_tail && (USART1_SR & (1u << 7))) {
+    USART1_DR = din[din_tail++];
+  }
+}
+
+// Panel: a matrix of 6 rows (PB10-15, pulled low one at a time) by 8 columns (PC8-15, low when closed).
+// Rows 0-3 have 4 encoders each, row 4 has the LEVEL/RATE encoder, row 5 has the buttons.
+
+static const uint8_t row_group[4] = {1, 3, 0, 2};
+static uint8_t buttons_raw, buttons_now, buttons_count;
+static uint8_t knob_a[KNOBS + 1];
+
+static uint8_t scan_row(int row) {
+  GPIO_BSRR(GPIOB) = ((0x3Fu << 10) & ~(1u << (10 + row))) | (1u << (10 + row + 16));
+  board_delay_us(3);
+  uint8_t bits = ~(GPIO_IDR(GPIOC) >> 8) & 0xFF;
+  GPIO_BSRR(GPIOB) = 0x3Fu << 10;
+  return bits;
+}
+
+// stock's decoder: one count per cycle, when A changes while B is open
+static int8_t decode(int knob, int a, int b) {
+  if (a == knob_a[knob]) {
+    return 0;
+  }
+  knob_a[knob] = a;
+  if (b) {
+    return 0;
+  }
+  return a ? 1 : -1;
+}
+
+void board_panel_scan(PanelEvents* events) {
+  memset(events, 0, sizeof(*events));
+  GPIO_BSRR(GPIOC) = 0xFF00;  // pull-ups (the LED bus changes them)
+  for (int row = 0; row < 4; row++) {
+    uint8_t bits = scan_row(row);
+    for (int pair = 0; pair < 4; pair++) {
+      int knob = row_group[row] * 4 + 3 - pair;
+      events->knobs[knob] += decode(knob, (bits >> (pair * 2)) & 1, (bits >> (pair * 2 + 1)) & 1);
+    }
+  }
+  uint8_t bits = scan_row(4);
+  events->knobs[KNOB_RATE] += decode(KNOB_RATE, (bits >> 1) & 1, bits & 1);
+
+  // buttons count once they read the same 3 times in a row
+  bits = scan_row(5);
+  if (bits != buttons_raw) {
+    buttons_raw = bits;
+    buttons_count = 0;
+  } else if (buttons_count < 3 && ++buttons_count == 3) {
+    events->pressed = bits & ~buttons_now;
+    events->released = buttons_now & ~bits;
+    buttons_now = bits;
+  }
+}
+
+uint8_t board_buttons(void) { return buttons_now; }
+
+// LEDs: 5 octal latches on the PC8-15 bus, each with its own clock pin. 0 lights an LED.
+// Latches 0-3 have 4 pads each, 2 bits per pad (red, blue). Latch 4 has the buttons.
+
+static const struct {
+  uint32_t port;
+  uint32_t pin;
+} latch[5] = {{GPIOB, 5}, {GPIOA, 10}, {GPIOA, 15}, {GPIOD, 2}, {GPIOB, 8}};
+
+// bit in latch 4 for each button
+static const int8_t button_led[BUTTONS] = {
+    [BUTTON_CHAN] = 1,
+    [BUTTON_STORE] = 2,
+    [BUTTON_SYNC] = 4,
+    [BUTTON_PLAY] = 7,
+    [BUTTON_SHIFT] = 0,
+    [BUTTON_RECALL] = 3,
+    [BUTTON_MODE] = -1,
+    [BUTTON_STOP] = -1,
+};
+#define MODE_RED_BIT 5
+#define MODE_BLUE_BIT 6
+
+static uint8_t latched[5];
+static int leds_written;
+
+void board_leds(const Leds* leds) {
+  uint8_t bytes[5] = {0, 0, 0, 0, 0};
+  for (int pad = 0; pad < PADS; pad++) {
+    int bit = (pad % 4) * 2;
+    bytes[pad / 4] |= (((leds->red >> pad) & 1) << bit) | (((leds->blue >> pad) & 1) << (bit + 1));
+  }
+  for (int b = 0; b < BUTTONS; b++) {
+    if (button_led[b] >= 0 && (leds->buttons >> b) & 1) {
+      bytes[4] |= 1u << button_led[b];
+    }
+  }
+  bytes[4] |= (leds->mode_red ? 1u << MODE_RED_BIT : 0) | (leds->mode_blue ? 1u << MODE_BLUE_BIT : 0);
+  for (int i = 0; i < 5; i++) {
+    bytes[i] = ~bytes[i];
+  }
+  if (leds_written && !memcmp(bytes, latched, 5)) {
+    return;
+  }
+  leds_written = 1;
+  memcpy(latched, bytes, 5);
+
+  GPIO_CRH(GPIOC) = 0x11111111;
+  for (int i = 0; i < 5; i++) {
+    GPIO_BRR(latch[i].port) = 1u << latch[i].pin;
+    GPIO_BSRR(GPIOC) = ((uint32_t)bytes[i] << 8) | ((uint32_t)(uint8_t)~bytes[i] << 24);
+    board_delay_us(1);
+    GPIO_BSRR(latch[i].port) = 1u << latch[i].pin;  // latched on the rising edge
+  }
+  GPIO_CRH(GPIOC) = 0x88888888;
+  GPIO_BSRR(GPIOC) = 0xFF00;
+}
+
+// flash
+
+static void flash_wait(void) {
+  while (FLASH_SR & 1) {
+  }
+  FLASH_SR = 0x34;  // clear done & error flags
+}
+
+// the only flash this firmware ever writes: its own storage, and the bootloader's update flag.
+// Never the bootloader (0x08000000-0x08001FFF), so updating always works like stock.
+static int writable(uint32_t address, uint32_t length) {
+  if (address % 1024 || length > 1024) {
+    return 0;
+  }
+  return address == UPDATE_FLAG_PAGE || (address >= BOARD_STORAGE_START && address < BOARD_STORAGE_END);
+}
+
+void board_flash_write_page(uint32_t address, const void* data, uint32_t length) {
+  if (!writable(address, length)) {
+    return;
+  }
+  const uint8_t* bytes = data;
+  FLASH_KEYR = 0x45670123;
+  FLASH_KEYR = 0xCDEF89AB;
+  FLASH_CR = 2;  // page erase
+  FLASH_AR = address;
+  FLASH_CR = 2 | 0x40;
+  flash_wait();
+  FLASH_CR = 1;  // program
+  for (uint32_t i = 0; i < length; i += 2) {
+    uint16_t half = bytes[i] | (i + 1 < length ? bytes[i + 1] << 8 : 0xFF00);
+    *(volatile uint16_t*)(address + i) = half;
+    flash_wait();
+  }
+  FLASH_CR = 0x80;  // lock
+}
+
+void board_reboot_to_bootloader(void) {
+  static uint8_t page[1024];
+  memcpy(page, (const void*)UPDATE_FLAG_PAGE, sizeof(page));
+  memcpy(page, update_flag, sizeof(update_flag));
+  irq_off();
+  board_flash_write_page(UPDATE_FLAG_PAGE, page, sizeof(page));
+  GPIO_BRR(GPIOA) = 1u << 8;  // disconnect from USB
+  board_delay_us(50000);
+  SCB_AIRCR = 0x05FA0004;
+  for (;;) {
+  }
+}
+
+void board_init(void) {
+  clock_init();
+  gpio_init();
+  pads_init();
+  timers_init();
+  din_init();
+}

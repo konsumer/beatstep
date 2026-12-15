@@ -1,64 +1,72 @@
-# BeatStep firmware
+# BeatStep sequencer firmware
 
-Work towards running the sequencer on the BeatStep itself, by patching the stock firmware. Everything here is for the **original BeatStep, firmware 1.2.0.3 only**.
+Firmware for the original Arturia BeatStep, written from scratch, that makes it a 16 pattern x 16 track drum sequencer that doesn't need a computer. It replaces Arturia's app, but not their bootloader, so you can always flash something else (like Arturia's firmware) the same way as before.
 
-Arturia's firmware isn't in this repo. The build downloads it and checks its sha256.
+**Not tried on a real BeatStep yet.** It's tested on this computer, and in an emulator with pretend hardware. See [hardware.md](../docs/hardware.md) for what we're not sure of.
 
-```bash
-npm run firmware:stock   # download & verify firmware/build/stock-1.2.0.3.led
-npm run firmware:probe   # build firmware/build/probe.led
-npx beatstep backup my-beatstep.json
-npx beatstep flash firmware/build/probe.led
+## Build & flash
+
+It's a [PlatformIO](https://platformio.org/) project: open this folder in VS Code with the PlatformIO extension, or use `pio` (`pip install platformio`). It downloads the compiler, and the Python packages it needs, by itself.
+
+```sh
+pio run                 # build .pio/build/beatstep/beatstep.led
+pio run -t upload       # flash it over USB, no programmer needed
+pio test -e native      # run the sequencer tests on this computer
+pio run -t emulate      # boot it on an emulated BeatStep, and test it with pretend hardware
+pio debug               # debug it over SWD, with an ST-Link on JP1
 ```
 
-Run `npm install` first. Building a patch also needs LLVM with lld (`brew install llvm lld`). It all needs Node 18+.
+Flashing works the same as with Arturia's MIDI Control Center: it asks the BeatStep to restart into its bootloader, then sends the file. Quit anything else that's using the BeatStep first.
 
-## Flashing
+To go back to Arturia's firmware:
 
-`beatstep flash` does the same as Arturia's MIDI Control Center, so you don't need it. Quit anything else that is using the BeatStep, run it, and follow the prompts: it asks you to unplug the BeatStep and plug it back in once. After that prompt, the BeatStep probably stays in update mode until something is flashed.
+```sh
+uv run ../tools/beatstep.py stock beatstep-1.2.0.3.led
+uv run ../tools/beatstep.py flash beatstep-1.2.0.3.led
+```
 
-It refuses files that are damaged, or that write outside of the app. To go back to stock, flash `firmware/build/stock-1.2.0.3.led`.
+If it doesn't start, or flashing was interrupted: unplug it, hold `STOP` + `PLAY` while plugging it back in, and flash again.
 
-If the BeatStep doesn't start, or flashing was interrupted, unplug it, hold `STOP` + `PLAY` while plugging it back in, and flash again. That should work even with a broken app, but we haven't tried it.
+Songs are saved where Arturia's firmware keeps its first 4 memories, so if you care about those, back them up with MIDI Control Center first. After going back to stock, set those memories up again.
 
-The flasher is tested against a pretend BeatStep (`npm run firmware:test`), but not yet on a real one.
+## Playing it
 
-## probe
+Steps are 1/16 notes. Track 1 plays note 36 (C1, a kick in General MIDI drums), track 2 plays 37, and so on, on MIDI channel 10 to start with. Notes go out over USB and the MIDI out jack, along with MIDI clock.
 
-A first test, not yet tried on hardware. In `CNTRL` mode, pads 1-15 toggle their blue LED. Pad 16 turns blue if the flash we want to save songs in is blank, or red if it isn't. Pads don't send MIDI in `CNTRL` mode while it's installed.
+| control        | what                                                                           |
+| -------------- | ------------------------------------------------------------------------------ |
+| pad            | turn a step of the current track on or off (you hear it when it goes on)       |
+| `STOP` + pad   | pick the track                                                                 |
+| `SHIFT` + pad  | pick the pattern                                                               |
+| `CHAN` + pad   | pick the MIDI channel                                                          |
+| `STORE` + pad  | copy this pattern to that one, and go to it                                    |
+| `RECALL` + pad | clear that track in this pattern                                               |
+| `PLAY`         | play / pause                                                                   |
+| `STOP`         | stop, and go back to the start                                                 |
+| `EXT SYNC`     | follow MIDI clock from USB (and its start/stop) instead of its own             |
+| `CNTRL/SEQ`    | blue (SEQ): pads edit steps. Red (CNTRL): pads play their track, to play along |
+| knobs 1-16     | velocity of each track                                                         |
+| LEVEL/RATE     | tempo (30-300 BPM), faster when you turn it quickly                            |
 
-## Notes
+The pads show the current track: red steps are on, the blue one is playing (pink: both). While you hold `STOP`, `SHIFT`, `CHAN` or `STORE`, the pad of what's picked is blue. While you hold `RECALL`, tracks with steps in this pattern are red.
 
-Found by disassembling 1.2.0.3, with help from [doctea's notes](https://github.com/doctea/original-beatstep-firmware-fixes/blob/main/docs/FIRMWARE_NOTES.md).
+The Gate out jack pulses on every step while it plays.
 
-| address      | what                                                                                       |
-| ------------ | ------------------------------------------------------------------------------------------ |
-| `0x08005BA4` | handles queued panel events: `int32 type, uint8 id, uint8 value`. Queue is at `0x200010C4` |
-| `0x08007CA0` | pad events in `CNTRL` mode, called only from `0x08005C0A`                                  |
-| `0x080084A0` | pad events in `SEQ` mode                                                                   |
-| `0x080027A8` | button events                                                                              |
-| `0x20000168` | mode: 0 = `CNTRL`, 1 = `SEQ`                                                               |
-| `0x08006DD8` | set LED: `(led, color, on)`, color 0 = red, 2 = blue, 3 = both                             |
-| `0x08004E2A` | send 4-byte USB-MIDI events to USB and the MIDI out: `(events, bytes)`                     |
-| `0x08004FD4` | save the 512 bytes at `0x200004C8` to a 512-aligned flash address                          |
+It saves 2 seconds after you change something, but only while it's stopped (saving pauses everything for a moment). So stop it before you unplug it.
 
-Event types: 4 = pad press, 5 = pad pressure, 6 = pad release, 7/8 = knob, 10 = button (value 0 = release). Pad ids are `0x70`-`0x7F`, button ids are the ones in `src/BeatStep.js`.
+This is like `beatstep seq`, the computer-based sequencer this repo used to have, but its controls are a little different, because it doesn't need `CNTRL` mode for anything else.
 
-### Flash
+## Code
 
-| address      | what                                                                      |
-| ------------ | ------------------------------------------------------------------------- |
-| `0x08000000` | bootloader (not in the update file)                                       |
-| `0x08002000` | app, checksum in the last 2 bytes                                         |
-| `0x0800D800` | 17 memories, 512 bytes each                                               |
-| `0x0800FA00` | 512 bytes the app never uses: room for 16 patterns x 16 tracks x 16 steps |
-| `0x0800FC00` | **never write here**: update-mode flag                                    |
+| file                 | what                                                                             |
+| -------------------- | -------------------------------------------------------------------------------- |
+| `src/seq.c`          | the sequencer. It doesn't touch hardware, so `test/test_seq` runs it here        |
+| `src/main.c`         | ties it to the hardware: panel, pads, MIDI, saving, SysEx                        |
+| `src/board.c`        | the hardware: clock, panel scan, pads, LEDs, MIDI out, CV/Gate, flash            |
+| `src/usb_midi.c`     | USB-MIDI device                                                                  |
+| `src/startup.c`      | vector table, and start-up                                                       |
+| `link.ld`            | where things go: the app starts at `0x08002000`, after Arturia's bootloader      |
+| `scripts/emulate.py` | boots the image on an emulated chip, with pretend panel, pads, LEDs and USB host |
+| `scripts/pio.py`     | packs the `.led` after each build, and flashes it with `tools/beatstep.py`       |
 
-### Updating
-
-All of this is SysEx (`F0 ... F7`). It comes from the firmware, and from the `midiplus` updater in MIDI Control Center 1.2.2.
-
-1. Send `5A 57 6E 28 3C 4E 3C`. The app writes a magic value to `0x0800FC00` (`0x0800271C`, called from the USB interrupt) and answers `15`, which means "replug me".
-2. After a replug the bootloader runs instead, as a MIDI device that is reportedly called "Beatstep Updater". Send the same message again. Any answer other than `15` means it's ready.
-3. Send each frame of the `.led`, with its 2-byte length, as upper-case ASCII hex. Each SysEx holds up to 11 bytes (22 characters), 1ms apart.
-4. Wait for an answer after each frame: `1A` is next, `77` is finished, `20`-`22`, `24` and `25` are fatal. Anything else, or 5 seconds of nothing, means send that frame again (up to 20 times).
+`board.h` is a small API for the hardware, if you'd rather make something else than a drum sequencer.
