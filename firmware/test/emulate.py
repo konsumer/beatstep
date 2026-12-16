@@ -21,6 +21,7 @@ from emulator import (  # noqa: E402
   GPIOA,
   GPIOB,
   GPIOC,
+  MODE,
   PLAY,
   SHIFT,
   STORAGE,
@@ -112,6 +113,39 @@ class FirmwareTest(unittest.TestCase):
     self.assertIn(bytes([0xF8, 0x99, 36, 100]), din)
     self.assertTrue(b.odr[GPIOB] >> 9 & 1, 'gate is on')
     self.assertEqual(b.leds()[1], {0})  # playhead
+
+  def test_knobs_send_cc_in_cntrl_mode(self):
+    b = self.b
+    b.ms(10)
+    b.tap(MODE)
+    b.take_din()
+    b.turn_knob(15, 2, bounce=8)
+    self.assertEqual(b.take_din(), bytes([0xB9, 35, 1, 0xB9, 35, 2]))
+
+  def test_fast_turns(self):
+    """A real knob turned fast, recorded: every click counts, and none go the wrong way."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'knob-fast.txt')) as f:
+      turns = [
+        [tuple(map(int, line.split())) for line in part.splitlines() if line and not line.startswith('#')]
+        for part in f.read().split('\n\n')
+      ]
+    b = self.b
+    b.enumerate()
+    b.ms(10)
+    b.sysex_from_host(bytes([0xF0, 0x7D, 0x42, 0x53, 0x04, 1, 0xF7]))  # monitor: it sends each knob click
+    clicks = []
+    for trace in turns[:2]:
+      b.take_usb()
+      b.replay_knob(0, trace)
+      data = b.take_sysex()
+      knob = bytes([0xF0, 0x7D, 0x42, 0x53, 0x05, 0])  # F0 7D 42 53 05 knob clicks+64 F7
+      clicks.append([data[i + 6] - 64 for i in range(len(data) - 7) if data[i : i + 6] == knob])
+    cw = [sum(c for c in turn if c > 0) for turn in clicks]
+    ccw = [-sum(c for c in turn if c < 0) for turn in clicks]
+    self.assertGreater(cw[0], 40)
+    self.assertEqual(ccw[0], 0)
+    self.assertEqual(cw[1], 0)
+    self.assertGreater(ccw[1], 40)
 
   def test_rate_knob_changes_tempo(self):
     b = self.b
@@ -207,7 +241,7 @@ class FirmwareTest(unittest.TestCase):
 
     # identity, like stock but an older version
     b.sysex_from_host(bytes([0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]))
-    self.assertEqual(b.take_sysex(), bytes.fromhex('f07e00060200206b02000600000004 00f7'.replace(' ', '')))
+    self.assertEqual(b.take_sysex(), bytes.fromhex('f07e00060200206b02000600000005 00f7'.replace(' ', '')))
 
     # notes from the computer go out of the MIDI jack
     b.take_din()

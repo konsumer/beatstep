@@ -392,6 +392,32 @@ static void test_stop_knob_sets_note(void) {
   TEST_ASSERT_TRUE(midi_length == 6 && midi[3] == 0x89 && midi[4] == FIRST_NOTE - 1);  // after 3 clocks
 }
 
+static void test_live_knobs_send_cc(void) {
+  start();
+  tap(BUTTON_MODE);
+  midi_length = 0;
+  seq_knob(&s, 2, 3, 1000);  // knob 3: CC 22
+  TEST_ASSERT_TRUE(midi_length == 3 && midi[0] == 0xB9 && midi[1] == FIRST_CC + 2 && midi[2] == 3);
+  midi_length = 0;
+  seq_knob(&s, 2, 1, 1010);  // fast: 5 a click
+  TEST_ASSERT_TRUE(midi_length == 3 && midi[2] == 8);
+  seq_knob(&s, 2, 200, 2000);
+  TEST_ASSERT_TRUE(s.cc[2] == 127);
+  midi_length = 0;
+  seq_knob(&s, 5, -1, 3000);  // already at 0: nothing to send
+  TEST_ASSERT_TRUE(midi_length == 0);
+  TEST_ASSERT_TRUE(seq_level(&s.song, 0, 0, 2) == DEFAULT_LEVEL);  // steps are left alone
+  // STOP + knob still sets notes
+  seq_button(&s, BUTTON_STOP, 1);
+  seq_knob(&s, 2, 1, 4000);
+  seq_button(&s, BUTTON_STOP, 0);
+  TEST_ASSERT_TRUE(s.song.notes[2] == FIRST_NOTE + 3);
+  // and back in SEQ mode, knobs are velocity again
+  tap(BUTTON_MODE);
+  seq_knob(&s, 2, 1, 5000);
+  TEST_ASSERT_TRUE(seq_level(&s.song, 0, 0, 2) == DEFAULT_LEVEL + 1);
+}
+
 static void test_rate_knob(void) {
   start();
   seq_knob(&s, KNOB_RATE, 1, 10);  // the first turn isn't fast, even right after starting
@@ -479,6 +505,7 @@ int main(void) {
   RUN_TEST(test_ratchets);
   RUN_TEST(test_ratchet_preview);
   RUN_TEST(test_stop_knob_sets_note);
+  RUN_TEST(test_live_knobs_send_cc);
   RUN_TEST(test_rate_knob);
   RUN_TEST(test_saves_when_stopped);
   RUN_TEST(test_external_clock);

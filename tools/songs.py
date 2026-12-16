@@ -254,6 +254,9 @@ def cmd_push(args):
       tracks, where = place(beat, song, pattern)
       set_pattern(device, pattern, tracks)
       song[pattern] = tracks
+      for other in song:  # every pattern shares the tracks' notes
+        for t in range(TRACKS):
+          other[t].note = tracks[t].note
       on = ', '.join(f'note {n} on track {t + 1}' for n, t in sorted(where.items(), key=lambda w: w[1]))
       print(f'Pattern {pattern + 1}: {os.path.basename(source)}: {on or "nothing"}')
       if later:

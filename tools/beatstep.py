@@ -24,7 +24,6 @@ pack, unpack, check and stock don't need them. See docs/midi.md for the protocol
 import argparse
 import hashlib
 import os
-import queue
 import sys
 import time
 import urllib.request
@@ -210,30 +209,59 @@ def find_port(names):
   return None
 
 
+class MidiIn:
+  """A MIDI input that's polled, with python-rtmidi and no callback. mido's inputs always have one, and closing
+  one while a message comes in can hang for good: rtmidi waits for its MIDI thread, which waits for Python."""
+
+  def __init__(self, name, virtual=False):
+    import rtmidi
+
+    self.rt = rtmidi.MidiIn()
+    if virtual:
+      self.rt.open_virtual_port(name)
+    else:
+      self.rt.open_port(self.rt.get_ports().index(name))
+    self.rt.ignore_types(sysex=False, timing=False, active_sense=True)
+
+  def pending(self):
+    """The messages that came in, as bytes."""
+    while True:
+      message = self.rt.get_message()
+      if not message:
+        return
+      yield bytes(message[0])
+
+  def close(self):
+    self.rt.close_port()
+    self.rt.delete()
+
+
 class Device:
+  """A BeatStep's MIDI ports."""
+
   def __init__(self, mido, in_name, out_name):
     self.name = out_name
-    self.replies = queue.Queue()
-    self.input = mido.open_input(in_name, callback=self._receive)
+    self.input = MidiIn(in_name)
     self.output = mido.open_output(out_name)
     self.mido = mido
-
-  def _receive(self, message):
-    if message.type == 'sysex':
-      self.replies.put(bytes(message.data))
 
   def send(self, data):
     self.output.send(self.mido.Message('sysex', data=list(data)))
 
   def drain(self):
-    while not self.replies.empty():
-      self.replies.get_nowait()
+    for _ in self.input.pending():
+      pass
 
   def reply(self, seconds):
-    try:
-      return self.replies.get(timeout=seconds)
-    except queue.Empty:
-      return None
+    """The next SysEx it sends (without F0 and F7), or None after that long."""
+    deadline = time.time() + seconds
+    while True:
+      for message in self.input.pending():
+        if message[0] == 0xF0 and message[-1] == 0xF7:
+          return message[1:-1]
+      if time.time() >= deadline:
+        return None
+      time.sleep(0.001)
 
   def close(self):
     self.input.close()

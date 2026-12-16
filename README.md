@@ -25,24 +25,24 @@ If it doesn't start afterwards, or flashing was interrupted: unplug the BeatStep
 
 Each pad is a step (a 1/16 note) of the current track. Track 1 plays note 36 (C1, a kick in General MIDI drums), track 2 plays 37, and so on, on MIDI channel 10 to start with.
 
-Each knob is for the pad under it. You hear what you change as you turn it, so there's nothing to remember.
+Each knob is for the pad under it. You hear what you change as you turn it, so there's nothing to remember. In `CNTRL` mode, the knobs send CCs instead (`STOP` + knob still sets notes).
 
-| control        | what                                                                            |
-| -------------- | ------------------------------------------------------------------------------- |
-| pad            | turn a step on or off (you hear it when it goes on)                             |
-| knob           | that step's velocity: right is louder. Steps start in the middle (velocity 100) |
-| `SHIFT` + knob | that step's ratchet: 1, 2, 3 or 6 hits in the step                              |
-| `STOP` + knob  | that track's note (while `STOP` is held, the pads are tracks)                   |
-| `STOP` + pad   | pick the track                                                                  |
-| `SHIFT` + pad  | pick the pattern                                                                |
-| `CHAN` + pad   | pick the MIDI channel                                                           |
-| `STORE` + pad  | copy this pattern to that one, and go to it                                     |
-| `RECALL` + pad | clear that track in this pattern                                                |
-| `PLAY`         | play / pause                                                                    |
-| `STOP`         | stop, and go back to the start                                                  |
-| `EXT SYNC`     | follow MIDI clock (and start/stop) from your computer, instead of its own tempo |
-| `CNTRL/SEQ`    | blue: pads edit steps. Red: pads play their track, so you can play along        |
-| LEVEL/RATE     | tempo, 30-300 BPM. Turn it quickly to change it faster                          |
+| control        | what                                                                                                                                      |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| pad            | turn a step on or off (you hear it when it goes on)                                                                                       |
+| knob           | that step's velocity: right is louder. Steps start in the middle (velocity 100)                                                           |
+| `SHIFT` + knob | that step's ratchet: 1, 2, 3 or 6 hits in the step                                                                                        |
+| `STOP` + knob  | that track's note (while `STOP` is held, the pads are tracks)                                                                             |
+| `STOP` + pad   | pick the track                                                                                                                            |
+| `SHIFT` + pad  | pick the pattern                                                                                                                          |
+| `CHAN` + pad   | pick the MIDI channel                                                                                                                     |
+| `STORE` + pad  | copy this pattern to that one, and go to it                                                                                               |
+| `RECALL` + pad | clear that track in this pattern                                                                                                          |
+| `PLAY`         | play / pause                                                                                                                              |
+| `STOP`         | stop, and go back to the start                                                                                                            |
+| `EXT SYNC`     | follow MIDI clock (and start/stop) from your computer, instead of its own tempo                                                           |
+| `CNTRL/SEQ`    | blue: pads edit steps. Red: pads play their track, and knobs send CC 20-35 (knob 1 is CC 20), so you can play along and play with effects |
+| LEVEL/RATE     | tempo, 30-300 BPM. Turn it quickly to change it faster                                                                                    |
 
 The pads show the current track: red steps are on, and the blue one is playing (pink is both). A step with a ratchet flickers as it plays. Turning a step off makes it blank again (middle velocity, no ratchet), and so does clearing a track. While you hold `STOP`, `SHIFT`, `CHAN` or `STORE`, the one that's picked is blue. While you hold `RECALL`, the tracks that have steps in this pattern are red.
 

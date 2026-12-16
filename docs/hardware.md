@@ -52,10 +52,11 @@ Encoders: in row `r` (0-3), the pair of bits `p` (0-3) is knob `[1, 3, 0, 2][r] 
 
 Take A and B as 1 when closed. Turning clockwise, A closes first: A B goes `00`, `10`, `11`, `01`, `00`. They have no detents. Their contacts are very noisy, measured on a real one:
 
-- a closed contact keeps reading open for a moment, never the other way around: for up to a few ms on LEVEL/RATE, and over 10ms on the small knobs
+- a closed contact keeps reading open for a moment, never the other way around: for up to a few ms on LEVEL/RATE, and sometimes over 10ms on the small knobs, but mostly 1-2ms, often both contacts at once
+- turned fast, a small knob's states last 3ms or more (about 10ms a click)
 - the contacts can stay closed only briefly, so reading them once a ms misses steps
 
-Stock reads them on every pass of its main loop, and counts a click when A changes while B is 0. That didn't work well on ours. Ours reads them as often as it can (about every 80µs), counts a contact as closed once it reads closed twice, but as open only once it has read open for 5ms (LEVEL/RATE) or 20ms (the small knobs). Then every step of the cycle counts, and 2 steps make a click.
+Stock reads them on every pass of its main loop, and counts a click when A changes while B is 0. That didn't work well on ours. Ours reads them as often as it can (about every 80µs), counts a contact as closed once it reads closed twice, but as open only once it has read open for 5ms (LEVEL/RATE) or 2ms (the small knobs). A jump of both contacts at once is ignored, so a dropout always undoes itself. Then every step of the cycle counts, 2 steps make a click, and a click the other way within 40ms of one is ignored, as noise. `firmware/test/knob-fast.txt` is a real knob turned fast, which the emulator tests play back.
 
 The columns share pins with the LED data bus, see below. So after writing LEDs, put the pins back to inputs with pull-ups before scanning.
 

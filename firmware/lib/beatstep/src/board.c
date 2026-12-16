@@ -229,19 +229,24 @@ static uint8_t scan_row(int row) {
 
 // Encoders: contacts A and B, as a state (A << 1 | B); clockwise goes 0 -> 2 -> 3 -> 1 -> 0. Their contacts
 // are noisy: closed ones keep reading open for a moment (never the other way), for up to a few milliseconds
-// on LEVEL/RATE and over 10ms on the small knobs. So they're read as often as possible, and a contact counts
-// as closed as soon as it reads closed twice, but as open only once it has read open for a while (the small
-// knobs are turned slower, so they can wait longer). Then each step of the cycle counts, and KNOB_STEPS of
-// them make a click.
+// on LEVEL/RATE and sometimes over 10ms on the small knobs, but mostly 1-2ms, often both contacts at once (the
+// common one bouncing). Turned fast, a small knob's states last 3ms or more. So they're read as often as
+// possible, and a contact counts as closed as soon as it reads closed for KNOB_CLOSE_US, but as open only once
+// it has read open for a while. A jump of both contacts at once is ignored, so a dropout always undoes itself
+// (whatever it adds, coming back takes away). Each step of the cycle counts, KNOB_STEPS of them make a click,
+// and a click the other way within KNOB_REVERSE_MS of one is noise (nobody turns back that fast).
 #define KNOB_CLOSE_US 150
-#define KNOB_OPEN_US 20000
+#define KNOB_OPEN_US 2000
 #define RATE_OPEN_US 5000
 #define KNOB_STEPS 2
+#define KNOB_REVERSE_MS 40
 static struct {
   uint8_t state;    // debounced
   uint8_t pending;  // contacts that read differently from state
   int8_t steps;
+  int8_t last;        // the last click: +1, -1, or 0
   uint32_t since[2];  // when each contact started reading differently (B, A)
+  uint32_t clicked;   // when, in us
 } knob[KNOBS + 1];
 static int8_t knob_clicks[KNOBS + 1];
 
@@ -277,17 +282,20 @@ static void knob_sample(int k, int a, int b, uint32_t now) {
       s ^= bit;
     }
   }
-  if (s == knob[k].state) {
-    return;
+  if (s == knob[k].state || !step[knob[k].state][s]) {
+    return;  // nothing changed, or both contacts did at once
   }
   knob[k].steps += step[knob[k].state][s];
   knob[k].state = s;
-  if (knob[k].steps >= KNOB_STEPS) {
+  if (knob[k].steps >= KNOB_STEPS || knob[k].steps <= -KNOB_STEPS) {
+    int8_t dir = knob[k].steps > 0 ? 1 : -1;
     knob[k].steps = 0;
-    knob_clicks[k]++;
-  } else if (knob[k].steps <= -KNOB_STEPS) {
-    knob[k].steps = 0;
-    knob_clicks[k]--;
+    if (knob[k].last == -dir && now - knob[k].clicked < KNOB_REVERSE_MS * 1000) {
+      return;
+    }
+    knob[k].last = dir;
+    knob[k].clicked = now;
+    knob_clicks[k] += dir;
   }
 }
 

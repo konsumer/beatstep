@@ -22,6 +22,7 @@
 
 #define LEVELS 8
 #define DEFAULT_LEVEL 4  // velocity 100
+#define FIRST_CC 20      // CNTRL mode: knobs send CC 20-35 (undefined in MIDI, so free to map)
 #define RATCHETS 4       // 1, 2, 3 or 6 hits in a step: each splits it into whole clock ticks
 
 // everything that's saved
@@ -36,6 +37,12 @@ typedef struct {
   uint8_t track;
   uint8_t reserved[3];
 } Song;
+
+// when a knob was last turned, to go further when it's turned quickly
+typedef struct {
+  uint32_t at;
+  uint8_t turned;
+} Turn;
 
 // a step or note played to hear it, timed in ms
 typedef struct {
@@ -62,8 +69,9 @@ typedef struct {
   uint16_t pads_down;
   uint8_t dirty;
   uint32_t edited_at;
-  uint32_t rate_at;
-  uint8_t rate_turned;
+  Turn rate_turn;
+  uint8_t cc[TRACKS];  // CNTRL mode: each knob's CC value
+  Turn cc_turn[TRACKS];
 } Seq;
 
 // start with a saved song (which can be s->song itself), or an empty one if song is 0

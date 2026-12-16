@@ -330,6 +330,18 @@ class BeatStep:
     self.ms(200)  # slowly, so it doesn't speed up
     return state
 
+  def replay_knob(self, knob, trace):
+    """Play a recorded knob: (ms, state) pairs, state as in _set_encoder."""
+    row = [1, 3, 0, 2].index(knob // 4)
+    pair = 3 - knob % 4
+    contacts = ((row, pair * 2), (row, pair * 2 + 1))
+    now = 0
+    for at, state in trace:
+      self.ms(at - now)
+      now = at
+      self._set_encoder(contacts, state)
+    self.ms(50)
+
   def turn_rate(self, clicks, bounce=0):
     """The LEVEL/RATE encoder: row 4, A is column 1, B is column 0."""
     self._turn(((4, 1), (4, 0)), clicks, bounce)

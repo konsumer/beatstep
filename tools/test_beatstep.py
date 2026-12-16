@@ -168,6 +168,32 @@ class SongsTest(unittest.TestCase):
       songs.place({90: songs.Track(90, 1)}, song, 0)
 
 
+class Ports:
+  """Virtual MIDI ports named like a BeatStep, answered from a thread that polls them. (A callback can hang for
+  good when the port closes as a message comes in.)"""
+
+  def __init__(self, mido, name, handler):
+    self.output = mido.open_output(name, virtual=True)
+    self.input = bs.MidiIn(name, virtual=True)
+    self.mido = mido
+    self.running = True
+    self.thread = threading.Thread(target=self._poll, args=(handler,), daemon=True)
+    self.thread.start()
+
+  def _poll(self, handler):
+    while self.running:
+      for message in self.input.pending():
+        handler(self.mido.Message.from_bytes(message), self.output)
+      time.sleep(0.001)
+
+  def close(self):
+    self.running = False
+    if threading.current_thread() is not self.thread:
+      self.thread.join()
+    self.input.close()
+    self.output.close()
+
+
 class PretendBeatStep:
   """Answers like the app at first (asks for a replug), then like the bootloader."""
 
@@ -183,8 +209,7 @@ class PretendBeatStep:
   def plug(self, name, handler):
     bs.RESTART_TO_LOOK = False
     self.unplug()
-    out = self.mido.open_output(name, virtual=True)
-    self.ports = [out, self.mido.open_input(name, virtual=True, callback=lambda m: handler(m, out))]
+    self.ports = [Ports(self.mido, name, handler)]
 
   def unplug(self):
     for p in self.ports:
@@ -255,8 +280,7 @@ class PretendFirmware:
     self.restarted = False
     self.tracks = [[songs.Track(36 + t).pack() for t in range(16)] for _ in range(16)]
     bs.RESTART_TO_LOOK = False
-    out = mido.open_output('Arturia BeatStep', virtual=True)
-    self.ports = [out, mido.open_input('Arturia BeatStep', virtual=True, callback=lambda m: self.got(m, out))]
+    self.ports = [Ports(mido, 'Arturia BeatStep', self.got)]
 
   def unplug(self):
     for p in self.ports:
