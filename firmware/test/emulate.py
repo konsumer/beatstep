@@ -144,7 +144,7 @@ class FirmwareTest(unittest.TestCase):
 
     # identity, like stock but an older version
     b.sysex_from_host(bytes([0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]))
-    self.assertEqual(b.take_sysex(), bytes.fromhex('f07e00060200206b02000600000001 00f7'.replace(' ', '')))
+    self.assertEqual(b.take_sysex(), bytes.fromhex('f07e00060200206b02000600000002 00f7'.replace(' ', '')))
 
     # notes from the computer go out of the MIDI jack
     b.take_din()
