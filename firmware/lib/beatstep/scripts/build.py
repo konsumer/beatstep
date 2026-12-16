@@ -38,15 +38,19 @@ def need(*packages):
   return project.VerboseAction(install, f'Checking for {names}')
 
 
-# a .led after every build
-project.AddPostAction(
+# a .led after every build: its own target (a post-action on the .bin only ran on clean builds)
+led = project.Command(
+  LED,
   '$BUILD_DIR/${PROGNAME}.bin',
-  project.VerboseAction(f'"$PYTHONEXE" "{TOOL}" pack $TARGET {LED}', f'Packing {LED}'),
+  project.VerboseAction(f'"$PYTHONEXE" "{TOOL}" pack $SOURCE $TARGET', f'Packing {LED}'),
 )
+project.Depends(led, TOOL)
+project.Alias('buildprog', led)
 
 # flash it, like Arturia's MIDI Control Center does
 project.Replace(UPLOAD_PROTOCOL='custom', UPLOADCMD=f'"$PYTHONEXE" "{TOOL}" flash {LED}')
 project.AddPreAction('upload', need(('mido', 'mido'), ('rtmidi', 'python-rtmidi')))
+project.Depends('upload', led)
 
 # the firmware's own emulator tests if it has them (test/emulate.py), else just check that it boots
 tests = os.path.join(project.subst('$PROJECT_DIR'), 'test', 'emulate.py')
@@ -54,7 +58,7 @@ if not os.path.exists(tests):
   tests = os.path.join(SCRIPTS, 'emulator.py')
 project.AddCustomTarget(
   name='emulate',
-  dependencies='$BUILD_DIR/${PROGNAME}.bin',
+  dependencies=LED,
   actions=[
     need(('unicorn', 'unicorn')),
     f'"$PYTHONEXE" "{tests}" $BUILD_DIR/${{PROGNAME}}.elf',

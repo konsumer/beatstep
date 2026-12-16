@@ -409,7 +409,7 @@ def ask(device, request, answer, seconds=1):
         break
       if reply[: len(answer)] == answer:
         return reply
-  raise LedError("No answer. Restoring only works when the BeatStep is running this repo's firmware.")
+  raise LedError("No answer. This only works when the BeatStep is running this repo's firmware (a new enough one).")
 
 
 def restore(data):

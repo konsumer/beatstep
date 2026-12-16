@@ -29,6 +29,9 @@ from emulator import (  # noqa: E402
 )
 from emulator import BootTest  # noqa: E402, F401  the SDK's own tests run too
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tools'))
+import songs  # noqa: E402
+
 
 class FirmwareTest(unittest.TestCase):
   def setUp(self):
@@ -137,6 +140,42 @@ class FirmwareTest(unittest.TestCase):
     # only ever writes its own storage
     self.assertEqual(b.flash_writes, {STORAGE + i * 0x400 for i in range(4)})
 
+  def test_computer_gets_and_sets_tracks(self):
+    b = self.b
+    b.enumerate()
+    b.ms(10)
+    track = songs.Track(40, 0b1000000100000001, [4] * 8 + [7] + [4] * 7, [0] * 15 + [1])  # steps 1, 9, 16
+    b.take_usb()
+    b.sysex_from_host(b'\xf0' + songs.request(songs.CMD_TRACK_SET, 0, 0, track.pack()) + b'\xf7')
+    self.assertEqual(b.take_sysex(), b'\xf0' + songs.request(songs.CMD_TRACK_SET, 0, 0) + b'\xf7')
+    self.assertEqual(b.leds()[0], {0, 8, 15})
+    ask = songs.request(songs.CMD_TRACK_GET, 0, 0)
+    b.sysex_from_host(b'\xf0' + ask + b'\xf7')
+    reply = b.take_sysex()[1 + len(ask) : -1]
+    self.assertEqual(bytes(reply[i] | reply[i + 1] << 4 for i in range(0, len(reply), 2)), track.pack())
+    # bad levels are refused
+    bad = bytearray(track.pack())
+    bad[3] = 0xF0
+    b.sysex_from_host(b'\xf0' + songs.request(songs.CMD_TRACK_SET, 0, 1, bad) + b'\xf7')
+    b.take_usb()
+    b.sysex_from_host(b'\xf0' + songs.request(songs.CMD_TRACK_GET, 0, 1) + b'\xf7')
+    self.assertEqual(songs.Track.unpack(bytes(r | s << 4 for r, s in zip(*[iter(b.take_sysex()[7:-1])] * 2))).note, 37)
+    # it plays it
+    b.take_din()
+    b.tap(PLAY)
+    hits = []
+    for _ in range(16 * 6):
+      b.interrupt('TIM2_IRQHandler')
+      b.ms(1)
+      din = b.take_din()
+      hits += [din[i + 1 : i + 3] for i in range(len(din) - 2) if din[i] == 0x99]
+    self.assertEqual(hits, [bytes([40, 100]), bytes([40, 127]), bytes([40, 100]), bytes([40, 100])])
+    # and saves it, the way songs.py reads backups
+    b.tap(PLAY)
+    b.ms(2100)
+    song = songs.song_from_backup(bytes(b.uc.mem_read(STORAGE, 0x2400)))
+    self.assertEqual(song[0][0].pack(), track.pack())
+
   def test_usb(self):
     b = self.b
     b.reset_usb()
@@ -168,7 +207,7 @@ class FirmwareTest(unittest.TestCase):
 
     # identity, like stock but an older version
     b.sysex_from_host(bytes([0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]))
-    self.assertEqual(b.take_sysex(), bytes.fromhex('f07e00060200206b02000600000003 00f7'.replace(' ', '')))
+    self.assertEqual(b.take_sysex(), bytes.fromhex('f07e00060200206b02000600000004 00f7'.replace(' ', '')))
 
     # notes from the computer go out of the MIDI jack
     b.take_din()

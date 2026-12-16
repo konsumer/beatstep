@@ -52,6 +52,24 @@ It saves 2 seconds after you change something, but only while it's stopped. So s
 
 It also passes notes from your computer through to the MIDI out jack, so it works as a USB-MIDI interface. See [docs/midi.md](docs/midi.md#this-repos-firmware) for everything it sends and listens to.
 
+### Loading beats
+
+Put any 1-bar MIDI drum loop on a pattern, from a file or a URL, while it's plugged in (even while it plays):
+
+```sh
+uv run https://raw.githubusercontent.com/konsumer/beatstep/master/tools/songs.py push 5 beat.mid
+```
+
+That replaces pattern 5. With more files, they go on patterns 5, 6, 7, and so on. Each note goes on the track that plays it, or else on a track that no other pattern uses (which then plays that note). Hits are rounded to steps, louder hits get a higher velocity, and hits closer together than a step become a ratchet.
+
+There are hundreds of beats to start with in [pocketopweb](https://github.com/konsumer/pocketopweb/tree/main/midi), from [Pocket Operations](https://shittyrecording.studio/), a great free book of drum patterns ([go get it](https://shittyrecording.studio/)). Push one straight from there:
+
+```sh
+uv run https://raw.githubusercontent.com/konsumer/beatstep/master/tools/songs.py push 1 https://raw.githubusercontent.com/konsumer/pocketopweb/main/midi/060_BOOM_BAP.mid
+```
+
+`songs.py pull 5 beat.mid` saves pattern 5 as a MIDI file, and `songs.py show` shows every pattern on it.
+
 ### Backing up
 
 ```sh
@@ -78,6 +96,7 @@ The first one downloads Arturia's firmware 1.2.0.3 from Arturia. MIDI Control Ce
 | [firmware/lib/beatstep](firmware/lib/beatstep/README.md) | the SDK, to make your own firmware                                       |
 | [examples/hello](examples/hello)                         | the smallest useful firmware made with the SDK                           |
 | [tools/beatstep.py](tools/beatstep.py)                   | read, write, check and flash `.led` firmware files                       |
+| [tools/songs.py](tools/songs.py)                         | put MIDI beats on the sequencer's patterns, and get them back            |
 | [docs/midi.md](docs/midi.md)                             | MIDI: Arturia's SysEx (settings, LEDs), updating, `.led` files, and ours |
 | [docs/hardware.md](docs/hardware.md)                     | what's wired to what: pads, knobs, buttons, LEDs, CV/Gate, flash         |
 
@@ -101,6 +120,9 @@ uv run tools/beatstep.py pack app.bin some.led  # app.bin is built for 0x0800200
 uv run tools/beatstep.py read dump.bin          # read the flash (needs this repo's firmware running)
 uv run tools/beatstep.py backup songs.bin       # save the storage (songs, Arturia's memories), and put it back
 uv run tools/beatstep.py restore songs.bin
+uv run tools/songs.py push 5 beat.mid           # put a MIDI drum loop on pattern 5 (needs the sequencer running)
+uv run tools/songs.py pull 5 beat.mid           # save pattern 5 as MIDI
+uv run tools/songs.py show [songs.bin]          # the patterns on it, or in a backup
 uv run tools/beatstep.py restart [--update]     # restart it, or into the updater (this repo's firmware)
 uv run tools/beatstep.py monitor [--raw]        # show knob clicks, or the raw panel matrix (this repo's firmware)
 uv run tools/beatstep.py stock                  # download Arturia's firmware 1.2.0.3, to go back
@@ -121,3 +143,4 @@ This started as a sequencer that ran on a computer, and talked to the BeatStep o
 
 - [This blog post](https://www.untergeek.de/2014/11/taming-arturias-beatstep-sysex-codes-for-programming-via-ipad/), for working out the SysEx.
 - [doctea's firmware fixes](https://github.com/doctea/original-beatstep-firmware-fixes), for notes on Arturia's firmware, and showing that custom `.led` files flash fine on real hardware.
+- [Pocket Operations](https://shittyrecording.studio/), for so many beats to start with.
