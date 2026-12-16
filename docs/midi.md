@@ -143,13 +143,15 @@ Stock's file has a frame that fills the buffer, then a frame that writes it, for
 
 ## This repo's firmware
 
+The sequencer. The SysEx below (update, identity, version, read, restart, monitor) is answered by the [SDK](../firmware/lib/beatstep/README.md), so any firmware made with it answers it too, with its own version.
+
 ### What it sends
 
 Over USB and the MIDI out jack:
 
 | what                                          | when                                                              |
 | --------------------------------------------- | ----------------------------------------------------------------- |
-| note on/off, note `24` + track (C1 = track 1) | steps, on the channel you pick (default 10)                       |
+| note on/off, note `36` + track (C1 = track 1) | steps, on the channel you pick (default 10)                       |
 | note on/off                                   | when you press a pad (to hear a step, or to play in `CNTRL` mode) |
 | clock (`F8`)                                  | 24 a beat, all the time, unless it's following `EXT SYNC`         |
 | start `FA`, continue `FB`, stop `FC`          | `PLAY` and `STOP`, unless it's following `EXT SYNC`               |

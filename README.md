@@ -58,12 +58,14 @@ The first one downloads Arturia's firmware 1.2.0.3 from Arturia. MIDI Control Ce
 
 ## Development
 
-| where                                  | what                                                                     |
-| -------------------------------------- | ------------------------------------------------------------------------ |
-| [firmware/](firmware/README.md)        | the firmware: building, testing, debugging, and how the code is laid out |
-| [tools/beatstep.py](tools/beatstep.py) | read, write, check and flash `.led` firmware files                       |
-| [docs/midi.md](docs/midi.md)           | MIDI: Arturia's SysEx (settings, LEDs), updating, `.led` files, and ours |
-| [docs/hardware.md](docs/hardware.md)   | what's wired to what: pads, knobs, buttons, LEDs, CV/Gate, flash         |
+| where                                                    | what                                                                     |
+| -------------------------------------------------------- | ------------------------------------------------------------------------ |
+| [firmware/](firmware/README.md)                          | the firmware: building, testing, debugging, and how the code is laid out |
+| [firmware/lib/beatstep](firmware/lib/beatstep/README.md) | the SDK, to make your own firmware                                       |
+| [examples/hello](examples/hello)                         | the smallest useful firmware made with the SDK                           |
+| [tools/beatstep.py](tools/beatstep.py)                   | read, write, check and flash `.led` firmware files                       |
+| [docs/midi.md](docs/midi.md)                             | MIDI: Arturia's SysEx (settings, LEDs), updating, `.led` files, and ours |
+| [docs/hardware.md](docs/hardware.md)                     | what's wired to what: pads, knobs, buttons, LEDs, CV/Gate, flash         |
 
 The firmware is a [PlatformIO](https://platformio.org/) project:
 

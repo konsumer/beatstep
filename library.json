@@ -1,0 +1,31 @@
+{
+  "name": "beatstep",
+  "version": "0.1.0",
+  "description": "Write your own firmware for the original Arturia BeatStep: hardware, USB-MIDI, saving, and flashing over USB like Arturia's updates",
+  "keywords": [
+    "arturia",
+    "beatstep",
+    "midi",
+    "sequencer",
+    "stm32"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/konsumer/beatstep.git"
+  },
+  "platforms": "ststm32",
+  "build": {
+    "srcDir": "firmware/lib/beatstep/src",
+    "includeDir": "firmware/lib/beatstep/src",
+    "libArchive": false,
+    "extraScript": "firmware/lib/beatstep/scripts/build.py"
+  },
+  "export": {
+    "include": [
+      "firmware/lib/beatstep",
+      "tools/beatstep.py",
+      "docs",
+      "README.md"
+    ]
+  }
+}
