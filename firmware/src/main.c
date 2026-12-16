@@ -21,8 +21,11 @@
 #define SYSEX_ID 0x7D, 0x42, 0x53  // "BS"
 #define CMD_VERSION 0x01
 #define CMD_READ 0x02
+#define CMD_RESTART 0x03
+#define CMD_MONITOR 0x04  // F0 7D 42 53 04 on/off F7: send the panel's raw rows whenever they change
 
 static Seq seq;
+static int monitoring;
 
 // MIDI out
 
@@ -118,33 +121,47 @@ static void read_flash(void) {
     address |= (uint32_t)sysex[5 + i] << (7 * i);
   }
   int n = sysex[10];
-  if (n < 1 || n > 64 || address < 0x08000000 || address + n > 0x08010000) {
+  if (n < 1 || n > 64 || !((address >= 0x08000000 && address + n <= 0x08010000) || (address >= 0x20000000 && address + n <= 0x20005000))) {
     return;
   }
-  uint8_t out[12 + 128];
+  // the reply is the request, then the bytes as nibbles (low first)
+  uint8_t out[11 + 128 + 1];
   memcpy(out, sysex, 11);
-  out[11] = n;
   for (int i = 0; i < n; i++) {
     uint8_t byte = *(const uint8_t*)(address + i);
-    out[12 + i * 2] = byte & 0x0F;
-    out[13 + i * 2] = byte >> 4;
+    out[11 + i * 2] = byte & 0x0F;
+    out[12 + i * 2] = byte >> 4;
   }
-  out[12 + n * 2] = 0xF7;
-  usb_send(out, 13 + n * 2);
+  out[11 + n * 2] = 0xF7;
+  usb_send(out, 12 + n * 2);
+}
+
+// answer, save anything that isn't saved yet, and restart
+static void restart(const uint8_t* reply, int length, int to_bootloader) {
+  usb_send(reply, length);
+  if (seq.dirty) {
+    seq_out_save(&seq.song);
+  }
+  uint32_t start = board_ms();
+  while (usb_midi_sending() && board_ms() - start < 200) {
+  }
+  board_restart(to_bootloader);
 }
 
 static void on_sysex(void) {
   // stock's "get ready for an update": Arturia's MIDI Control Center and tools/beatstep.py send it
   static const uint8_t update[] = {0xF0, 0x5A, 0x57, 0x6E, 0x28, 0x3C, 0x4E, 0x3C, 0xF7};
   static const uint8_t version[] = {0xF0, SYSEX_ID, CMD_VERSION, 0xF7};
+  static const uint8_t restart_request[] = {0xF0, SYSEX_ID, CMD_RESTART, 0xF7};
 
   if (sysex_is(update, sizeof(update))) {
     static const uint8_t replug[] = {0xF0, 0x15, 0xF7};
-    usb_send(replug, sizeof(replug));
-    uint32_t start = board_ms();
-    while (usb_midi_sending() && board_ms() - start < 200) {
-    }
-    board_reboot_to_bootloader();
+    restart(replug, sizeof(replug), 1);
+  } else if (sysex_length == 7 && sysex[1] == 0x7D && sysex[2] == 0x42 && sysex[3] == 0x53 &&
+             sysex[4] == CMD_MONITOR) {
+    monitoring = sysex[5];
+  } else if (sysex_is(restart_request, sizeof(restart_request))) {
+    restart(restart_request, sizeof(restart_request), 0);
   } else if (sysex_length == 6 && sysex[1] == 0x7E && sysex[3] == 0x06 && sysex[4] == 0x01) {
     // identity, the same device as stock but an older version, so MIDI Control Center offers to update it
     static const uint8_t identity[] = {0xF0, 0x7E, 0x00, 0x06, 0x02, 0x00, 0x20, 0x6B, 0x02, 0x00, 0x06, 0x00,
@@ -260,6 +277,25 @@ __attribute__((noinline)) void app_poll(void) {
     last_ms = now;
     PanelEvents events;
     board_panel_scan(&events);
+    if (monitoring) {
+      // F0 7D 42 53 04 [6 rows, as 2 nibbles each] [ms, 3 x 7 bits] F7
+      static uint8_t last[6];
+      uint8_t rows[6];
+      board_panel_raw(rows);
+      if (memcmp(rows, last, 6)) {
+        memcpy(last, rows, 6);
+        uint8_t out[6 + 12 + 3] = {0xF0, SYSEX_ID, CMD_MONITOR};
+        for (int i = 0; i < 6; i++) {
+          out[5 + i * 2] = rows[i] & 0x0F;
+          out[6 + i * 2] = rows[i] >> 4;
+        }
+        for (int i = 0; i < 3; i++) {
+          out[17 + i] = (now >> (7 * i)) & 0x7F;
+        }
+        out[20] = 0xF7;
+        usb_send(out, sizeof(out));
+      }
+    }
     for (int b = 0; b < BUTTONS; b++) {
       if (events.pressed & (1u << b)) {
         seq_button(&seq, b, 1);
@@ -269,6 +305,11 @@ __attribute__((noinline)) void app_poll(void) {
       }
     }
     for (int k = 0; k <= KNOBS; k++) {
+      if (events.knobs[k] && monitoring) {
+        // F0 7D 42 53 05 knob clicks(+64) F7
+        const uint8_t out[] = {0xF0, SYSEX_ID, CMD_MONITOR + 1, (uint8_t)k, (uint8_t)(64 + events.knobs[k]), 0xF7};
+        usb_send(out, sizeof(out));
+      }
       if (events.knobs[k]) {
         seq_knob(&seq, k, events.knobs[k], now);
       }
@@ -285,8 +326,10 @@ __attribute__((noinline)) void app_poll(void) {
 int main(void) {
   board_init();
   usb_midi_init();
+  board_stage(11);
   const Saved* saved = newest_save();
   seq_init(&seq, saved ? &saved->song : 0);
+  board_stage(12);
   for (;;) {
     app_poll();
   }

@@ -8,8 +8,6 @@ New firmware for the original Arturia BeatStep, that makes it a drum sequencer y
 - keeps your patterns when you turn it off
 - you can always go back to Arturia's firmware
 
-> **This hasn't been tried on a real BeatStep yet**, only in an emulator. If you try it, please [say how it went](https://github.com/konsumer/beatstep/issues).
-
 ## Installing
 
 1. Download `beatstep.led` from the [latest release](https://github.com/konsumer/beatstep/releases/latest).
@@ -85,6 +83,8 @@ uv run tools/beatstep.py check some.led         # is it OK to flash?
 uv run tools/beatstep.py unpack some.led app.bin
 uv run tools/beatstep.py pack app.bin some.led  # app.bin is built for 0x08002000
 uv run tools/beatstep.py read dump.bin          # read the flash (needs this repo's firmware running)
+uv run tools/beatstep.py restart [--update]     # restart it, or into the updater (this repo's firmware)
+uv run tools/beatstep.py monitor [--raw]        # show knob clicks, or the raw panel matrix (this repo's firmware)
 uv run tools/beatstep.py stock                  # download Arturia's firmware 1.2.0.3, to go back
 uv run tools/beatstep.py list                   # MIDI ports
 ```

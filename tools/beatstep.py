@@ -9,6 +9,8 @@
   beatstep.py unpack app.led app.bin   get the app image (0x08002000-0x0800D7FF) out of a .led
   beatstep.py check app.led            is this .led OK to flash?
   beatstep.py flash app.led            flash it over USB, like Arturia's MIDI Control Center does
+  beatstep.py monitor                  show the panel's raw buttons and knobs, with this repo's firmware
+  beatstep.py restart [--update]       restart it (into update mode), with this repo's firmware
   beatstep.py read dump.bin            read flash off a BeatStep running this repo's firmware
   beatstep.py stock [file.led]         download Arturia's firmware 1.2.0.3, to go back to stock
   beatstep.py list                     list MIDI ports
@@ -19,6 +21,7 @@ pack, unpack, check and stock don't need them. See docs/midi.md for the protocol
 
 import argparse
 import hashlib
+import os
 import queue
 import sys
 import time
@@ -149,12 +152,29 @@ def command(cmd, address, length, data=b''):
   return bytes([cmd]) + address.to_bytes(3, 'big') + length.to_bytes(2, 'big') + data
 
 
+def check_app(binary):
+  """Throws unless binary starts with a vector table for an app at 0x08002000: a stack pointer in RAM, and a
+  reset handler in the app (in Thumb code). Catches packing the wrong file, like an ELF instead of a .bin."""
+  if binary[:4] == b'\x7fELF':
+    raise LedError('that is an ELF file: pack the raw binary (objcopy -O binary), built for 0x08002000')
+  if len(binary) < 8:
+    raise LedError('the app is too small to have a vector table')
+  sp, reset = int.from_bytes(binary[0:4], 'little'), int.from_bytes(binary[4:8], 'little')
+  if not 0x20000000 < sp <= 0x20005000:
+    raise LedError(
+      f'the app does not start with a stack pointer in RAM (it has 0x{sp:08x}): is it built for 0x08002000?'
+    )
+  if not (reset & 1 and FLASH + APP_START <= reset < FLASH + APP_START + len(binary)):
+    raise LedError(f"the app's reset handler (0x{reset:08x}) is not in it: is it built for 0x08002000?")
+
+
 def pack(binary):
   """Make .led frames for an app binary, laid out like most of stock's: for every page of the app, a frame that
   fills the page buffer, then a frame that programs it. The last page has the checksum, and its frame ends with
   stock's trailer. Every page is written (blank ones too), so nothing of the old firmware is left."""
   if len(binary) > APP_END - APP_START - 2:
     raise LedError(f'the app is {len(binary)} bytes, it has to fit in {APP_END - APP_START - 2}')
+  check_app(binary)
   image = bytearray(binary) + b'\xff' * (APP_END - APP_START - len(binary))
   image[-2:] = sum16(image[:-2]).to_bytes(2, 'little')
   frames = []
@@ -242,6 +262,10 @@ CHUNK = 11
 TRIES = 20
 
 
+# start again to look for the updater (tests that use virtual ports turn this off)
+RESTART_TO_LOOK = True
+
+
 def connect_updater(mido):
   told = None
 
@@ -262,7 +286,20 @@ def connect_updater(mido):
         return device
       device.close()
       if code == REPLUG:
-        tell('It is restarting into update mode. If it does not come back by itself, unplug it and plug it back in.')
+        # Arturia's firmware writes its update flag every time it's asked, so ask once, then wait for it to come
+        # back as the updater (a replug, or this repo's firmware restarting itself). A running process doesn't
+        # see MIDI devices come and go on macOS, so this starts itself again to look.
+        if not os.environ.get('BEATSTEP_REPLUG'):
+          tell("Unplug the BeatStep, then plug it back in, to start updating (this repo's firmware does it by itself).")
+        if not RESTART_TO_LOOK:
+          gone_by = time.time() + 10
+          while find_port(mido.get_output_names()) and time.time() < gone_by:
+            time.sleep(0.2)
+          continue
+        sys.stdout.flush()
+        time.sleep(3)
+        os.environ['BEATSTEP_REPLUG'] = '1'
+        os.execv(sys.executable, [sys.executable] + sys.argv)
       else:
         tell(f'No answer from "{device.name}". If this goes on, unplug it, and hold STOP + PLAY while plugging it in.')
     elif told is None:
@@ -310,6 +347,8 @@ def flash(text):
 
 SYSEX_ID = bytes([0x7D, 0x42, 0x53])
 CMD_READ = 0x02
+CMD_RESTART = 0x03
+CMD_MONITOR = 0x04
 
 
 def read_flash(start, length):
@@ -326,7 +365,12 @@ def read_flash(start, length):
       for _ in range(5):
         device.drain()
         device.send(request)
-        reply = device.reply(1)
+        deadline = time.time() + 1
+        reply = None
+        while time.time() < deadline:  # skip anything else it sends, like monitor messages
+          reply = device.reply(deadline - time.time())
+          if not reply or reply[: len(request)] == request:
+            break
         if reply and reply[: len(request)] == request and len(reply) == len(request) + n * 2:
           data = reply[len(request) :]
           out += bytes(data[i * 2] | data[i * 2 + 1] << 4 for i in range(n))
@@ -338,6 +382,31 @@ def read_flash(start, length):
   finally:
     device.close()
   return bytes(out)
+
+
+def restart(update=False):
+  """Restart the BeatStep. Arturia's firmware can't restart itself: then it says to replug it."""
+  mido = midi()
+  device = connect(mido)
+  if not device:
+    raise LedError('BeatStep not found. Is it plugged in?')
+  try:
+    device.drain()
+    device.send(HELLO if update else SYSEX_ID + bytes([CMD_RESTART]))
+    reply = device.reply(1)
+  finally:
+    device.close()
+  if update and reply and reply[0] != REPLUG:
+    return 'It is already in update mode.'
+  if not reply or (not update and reply != SYSEX_ID + bytes([CMD_RESTART])):
+    raise LedError("No answer. Restarting only works when the BeatStep is running this repo's firmware.")
+  # this repo's firmware drops off USB by itself, Arturia's waits for a replug
+  gone_by = time.time() + 2
+  while find_port(mido.get_output_names()):
+    if time.time() > gone_by:
+      return 'Unplug it, then plug it back in, to finish (its firmware cannot restart itself).'
+    time.sleep(0.1)
+  return 'Restarting into update mode.' if update else 'Restarting.'
 
 
 # commands
@@ -383,6 +452,36 @@ def cmd_read(args):
   print(f'Saved {len(data)} bytes from 0x{int(args.start, 0):08x} to {args.file}')
 
 
+def cmd_monitor(args):
+  mido = midi()
+  device = connect(mido)
+  if not device:
+    raise LedError('BeatStep not found. Is it plugged in?')
+  device.send(SYSEX_ID + bytes([CMD_MONITOR, 1]))
+  print('Showing knob clicks (with --raw, the panel matrix too: rows 0-5, columns 7..0, # = closed). Ctrl-C to stop.')
+  start = time.time()
+  try:
+    while args.seconds == 0 or time.time() - start < args.seconds:
+      reply = device.reply(0.2)
+      if reply and reply[:4] == SYSEX_ID + bytes([CMD_MONITOR + 1]) and len(reply) == 6:
+        name = 'LEVEL/RATE' if reply[4] == 16 else f'knob {reply[4] + 1}'
+        print(f'{time.time() - start:8.3f}  {name} {reply[5] - 64:+d}', flush=True)
+      elif reply and reply[:4] == SYSEX_ID + bytes([CMD_MONITOR]) and len(reply) == 19 and args.raw:
+        rows = [reply[4 + i * 2] | reply[5 + i * 2] << 4 for i in range(6)]
+        ms = reply[16] | reply[17] << 7 | reply[18] << 14  # the BeatStep's own clock
+        bits = ' '.join(''.join('#' if r >> c & 1 else '.' for c in range(7, -1, -1)) for r in rows)
+        print(f'{ms / 1000:8.3f}  {bits}', flush=True)
+  except KeyboardInterrupt:
+    pass
+  finally:
+    device.send(SYSEX_ID + bytes([CMD_MONITOR, 0]))
+    device.close()
+
+
+def cmd_restart(args):
+  print(restart(args.update))
+
+
 def cmd_stock(args):
   print(f'Downloading {STOCK_URL}')
   with urllib.request.urlopen(STOCK_URL) as r:
@@ -426,6 +525,13 @@ def main(argv=None):
   p.add_argument('--start', default='0x08000000', help='address (default: start of flash, the bootloader)')
   p.add_argument('--length', default='0x10000', help='bytes (default: all 64KB)')
   p.set_defaults(run=cmd_read)
+  p = sub.add_parser('monitor', help="show the panel's raw buttons and knobs (needs this repo's firmware)")
+  p.add_argument('--seconds', type=float, default=0, help='stop after this long (default: Ctrl-C)')
+  p.add_argument('--raw', action='store_true', help='also show the raw matrix whenever it changes')
+  p.set_defaults(run=cmd_monitor)
+  p = sub.add_parser('restart', help="restart the BeatStep (needs this repo's firmware)")
+  p.add_argument('--update', action='store_true', help="restart into Arturia's bootloader, ready to flash")
+  p.set_defaults(run=cmd_restart)
   p = sub.add_parser('stock', help="download Arturia's firmware 1.2.0.3")
   p.add_argument('file', nargs='?', default='beatstep-1.2.0.3.led')
   p.set_defaults(run=cmd_stock)

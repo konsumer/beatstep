@@ -30,7 +30,9 @@ Flash pages are 1KB.
 
 When the app gets the SysEx `F0 5A 57 6E 28 3C 4E 3C F7`, stock writes `55 5A A5 AA 59 95 3A A3` at `0x0800FC00` and answers `F0 15 F7`. On the next start, the bootloader sees that and waits for an update instead of starting the app. Our firmware does the same, except it keeps the rest of the page as it was, and restarts itself so you don't have to replug it. See [midi.md](midi.md#updating) for the rest.
 
-Holding `STOP` + `PLAY` while plugging it in reportedly starts the bootloader too, which works even if the app is broken. We haven't tried it.
+Holding `STOP` + `PLAY` while plugging it in starts the bootloader too, which works even if the app is broken.
+
+The bootloader only starts an app whose first word (the initial stack pointer) it likes. Stock's is `0x20001DB8`, and the bootloader stays dark with no USB if it's `0x20005000` (the top of RAM). So ours starts with `0x20001DB8` too, and its reset handler sets the real stack pointer.
 
 ## Panel
 
@@ -45,9 +47,14 @@ A matrix of 6 rows by 8 columns. The firmware pulls one row low at a time (the o
 | 4   | `PB14` | the LEVEL/RATE encoder: A = bit 1, B = bit 0 (swapped)                                               |
 | 5   | `PB15` | buttons: 0 `CHAN`, 1 `STORE`, 2 `EXT SYNC`, 3 `PLAY`, 4 `SHIFT`, 5 `RECALL`, 6 `CNTRL/SEQ`, 7 `STOP` |
 
-Encoders: in row `r` (0-3), the pair of bits `p` (0-3) is knob `[1, 3, 0, 2][r] * 4 + 3 - p` (0-15). Stock calls knob `n` control `0x20 + n`, and LEVEL/RATE `0x30`. **Unverified**: that knob 0 is the top left one.
+Encoders: in row `r` (0-3), the pair of bits `p` (0-3) is knob `[1, 3, 0, 2][r] * 4 + 3 - p` (0-15). Stock calls knob `n` control `0x20 + n`, and LEVEL/RATE `0x30`. Knob 0 is the top left one, then left to right along the top row (0-7), then along the bottom row (8-15), all checked on a real one.
 
-Stock decodes them like this, and so does ours. Take A and B as 1 when closed. When A changes and B is 0, it's one click: up if A became 1, down if it became 0. Stock treats up as an increase, so we take that to be clockwise (**unverified**).
+Take A and B as 1 when closed. Turning clockwise, A closes first: A B goes `00`, `10`, `11`, `01`, `00`. They have no detents. Their contacts are very noisy, measured on a real one:
+
+- a closed contact keeps reading open for a moment, never the other way around: for up to a few ms on LEVEL/RATE, and over 10ms on the small knobs
+- the contacts can stay closed only briefly, so reading them once a ms misses steps
+
+Stock reads them on every pass of its main loop, and counts a click when A changes while B is 0. That didn't work well on ours. Ours reads them as often as it can (about every 80µs), counts a contact as closed once it reads closed twice, but as open only once it has read open for 5ms (LEVEL/RATE) or 20ms (the small knobs). Then every step of the cycle counts, and 2 steps make a click.
 
 The columns share pins with the LED data bus, see below. So after writing LEDs, put the pins back to inputs with pull-ups before scanning.
 

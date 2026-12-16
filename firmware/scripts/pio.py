@@ -26,7 +26,7 @@ def need(*packages):
 # a .led after every build
 env.AddPostAction(  # noqa: F821
   '$BUILD_DIR/${PROGNAME}.bin',
-  env.VerboseAction(f'"$PYTHONEXE" "{TOOL}" pack $SOURCE {LED}', f'Packing {LED}'),  # noqa: F821
+  env.VerboseAction(f'"$PYTHONEXE" "{TOOL}" pack $TARGET {LED}', f'Packing {LED}'),  # noqa: F821
 )
 
 # flash it, like Arturia's MIDI Control Center does

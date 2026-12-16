@@ -183,7 +183,10 @@ void seq_knob(Seq* s, int knob, int delta, uint32_t now) {
   Song* g = &s->song;
   if (knob == KNOB_RATE) {
     // faster when turned quickly
-    int step = s->rate_turned && now - s->rate_at < 40 ? 5 : 1;
+    uint32_t since = now - s->rate_at;
+    int step = !s->rate_turned ? 1 : since < 60 ? 5
+                                 : since < 150  ? 2
+                                                : 1;
     s->rate_at = now;
     s->rate_turned = 1;
     int bpm = g->bpm + delta * step;

@@ -29,28 +29,54 @@ void board_delay_us(uint32_t us) {
   }
 }
 
-// 8MHz crystal, PLL x9: 72MHz core, 36MHz APB1, 48MHz USB, 12MHz ADC
-static void clock_init(void) {
-  // the bootloader may already be running on the PLL, which can't change while it's in use
-  if ((RCC_CFGR & 0xC) == 0x8) {
-    RCC_CFGR &= ~3u;
-    while (RCC_CFGR & 0xC) {
+BoardBoot board_boot;
+
+// wait for (reg & mask) == value, for a while. Records a timeout in board_boot.timeouts.
+static int wait_for(volatile uint32_t* reg, uint32_t mask, uint32_t value, uint32_t bit) {
+  for (uint32_t i = 0; i < 2000000; i++) {
+    if ((*reg & mask) == value) {
+      return 1;
     }
   }
+  board_boot.timeouts |= bit;
+  return 0;
+}
+
+// 8MHz crystal, PLL x9: 72MHz core, 36MHz APB1, 48MHz USB, 12MHz ADC
+static void clock_init(void) {
+  board_boot.rcc_cr = RCC_CR;  // how the bootloader left the clocks
+  board_boot.rcc_cfgr = RCC_CFGR;
+  // the bootloader may already be running on the PLL, which can't change while it's in use. Go to the
+  // internal 8MHz clock first (turning it on, in case it's off).
+  RCC_CR |= 1u << 0;
+  wait_for(&RCC_CR, 1u << 1, 1u << 1, BOOT_HSI);
+  RCC_CFGR &= ~3u;
+  wait_for(&RCC_CFGR, 0xC, 0, BOOT_SWITCH_HSI);
   RCC_CR &= ~(1u << 24);
-  while (RCC_CR & (1u << 25)) {
-  }
-  RCC_CR |= 1u << 16;
-  while (!(RCC_CR & (1u << 17))) {
-  }
+  wait_for(&RCC_CR, 1u << 25, 0, BOOT_PLL_OFF);
   FLASH_ACR = 0x12;  // 2 wait states, prefetch
-  RCC_CFGR = (7u << 18) | (1u << 16) | (2u << 14) | (4u << 8);
+  RCC_CR |= 1u << 16;
+  if (wait_for(&RCC_CR, 1u << 17, 1u << 17, BOOT_HSE)) {
+    RCC_CFGR = (7u << 18) | (1u << 16) | (2u << 14) | (4u << 8);
+  } else {
+    // no crystal: the internal clock / 2 x 12 is 48MHz, for the core and USB
+    RCC_CR &= ~(1u << 16);
+    RCC_CFGR = (1u << 22) | (10u << 18) | (2u << 14) | (4u << 8);
+  }
   RCC_CR |= 1u << 24;
-  while (!(RCC_CR & (1u << 25))) {
+  if (wait_for(&RCC_CR, 1u << 25, 1u << 25, BOOT_PLL)) {
+    RCC_CFGR |= 2;
+    wait_for(&RCC_CFGR, 0xC, 0x8, BOOT_SWITCH_PLL);
   }
-  RCC_CFGR |= 2;
-  while ((RCC_CFGR & 0xC) != 0x8) {
-  }
+  board_boot.rcc_cr_after = RCC_CR;
+  board_boot.rcc_cfgr_after = RCC_CFGR;
+
+  DMA1_CCR1 = 0;
+  // AFIO, GPIOA-E, ADC1/2, TIM1, SPI1, USART1. Then TIM2-4, SPI2, USART2/3, I2C1/2, USB, CAN
+  RCC_APB2RSTR = 0x5E7D;
+  RCC_APB2RSTR = 0;
+  RCC_APB1RSTR = 0x02E64007;
+  RCC_APB1RSTR = 0;
 
   RCC_AHBENR |= 1u << 0;  // DMA1
   // AFIO, GPIOA-D, ADC1, USART1
@@ -178,6 +204,7 @@ void board_din_write(uint8_t byte) {
 }
 
 void board_poll(void) {
+  board_knobs_poll();
   if (din_head != din_tail && (USART1_SR & (1u << 7))) {
     USART1_DR = din[din_tail++];
   }
@@ -188,7 +215,9 @@ void board_poll(void) {
 
 static const uint8_t row_group[4] = {1, 3, 0, 2};
 static uint8_t buttons_raw, buttons_now, buttons_count;
-static uint8_t knob_a[KNOBS + 1];
+static uint8_t rows_raw[6];
+
+void board_panel_raw(uint8_t rows[6]) { memcpy(rows, rows_raw, 6); }
 
 static uint8_t scan_row(int row) {
   GPIO_BSRR(GPIOB) = ((0x3Fu << 10) & ~(1u << (10 + row))) | (1u << (10 + row + 16));
@@ -198,33 +227,94 @@ static uint8_t scan_row(int row) {
   return bits;
 }
 
-// stock's decoder: one count per cycle, when A changes while B is open
-static int8_t decode(int knob, int a, int b) {
-  if (a == knob_a[knob]) {
-    return 0;
+// Encoders: contacts A and B, as a state (A << 1 | B); clockwise goes 0 -> 2 -> 3 -> 1 -> 0. Their contacts
+// are noisy: closed ones keep reading open for a moment (never the other way), for up to a few milliseconds
+// on LEVEL/RATE and over 10ms on the small knobs. So they're read as often as possible, and a contact counts
+// as closed as soon as it reads closed twice, but as open only once it has read open for a while (the small
+// knobs are turned slower, so they can wait longer). Then each step of the cycle counts, and KNOB_STEPS of
+// them make a click.
+#define KNOB_CLOSE_US 150
+#define KNOB_OPEN_US 20000
+#define RATE_OPEN_US 5000
+#define KNOB_STEPS 2
+static struct {
+  uint8_t state;    // debounced
+  uint8_t pending;  // contacts that read differently from state
+  int8_t steps;
+  uint32_t since[2];  // when each contact started reading differently (B, A)
+} knob[KNOBS + 1];
+static int8_t knob_clicks[KNOBS + 1];
+
+static uint32_t micros(void) {
+  uint32_t m, v;
+  do {
+    m = ms;
+    v = SYST_CVR;
+  } while (m != ms);
+  return m * 1000 + (72000 - 1 - v) / 72;
+}
+
+static void knob_sample(int k, int a, int b, uint32_t now) {
+  static const int8_t step[4][4] = {
+      // from (rows) to (columns): +1 clockwise, -1 not, 0 if it skipped a state
+      {0, -1, 1, 0},
+      {1, 0, 0, -1},
+      {-1, 0, 0, 1},
+      {0, 1, -1, 0},
+  };
+  uint8_t raw = a << 1 | b;
+  uint8_t s = knob[k].state;
+  for (int c = 0; c < 2; c++) {
+    uint8_t bit = 1u << c;
+    if ((raw & bit) == (knob[k].state & bit)) {
+      knob[k].pending &= ~bit;
+    } else if (!(knob[k].pending & bit)) {
+      knob[k].pending |= bit;
+      knob[k].since[c] = now;
+    } else if (now - knob[k].since[c] >= ((raw & bit) ? KNOB_CLOSE_US : k == KNOB_RATE ? RATE_OPEN_US
+                                                                                       : KNOB_OPEN_US)) {
+      knob[k].pending &= ~bit;
+      s ^= bit;
+    }
   }
-  knob_a[knob] = a;
-  if (b) {
-    return 0;
+  if (s == knob[k].state) {
+    return;
   }
-  return a ? 1 : -1;
+  knob[k].steps += step[knob[k].state][s];
+  knob[k].state = s;
+  if (knob[k].steps >= KNOB_STEPS) {
+    knob[k].steps = 0;
+    knob_clicks[k]++;
+  } else if (knob[k].steps <= -KNOB_STEPS) {
+    knob[k].steps = 0;
+    knob_clicks[k]--;
+  }
+}
+
+void board_knobs_poll(void) {
+  GPIO_BSRR(GPIOC) = 0xFF00;  // pull-ups (the LED bus changes them)
+  uint32_t now = micros();
+  for (int row = 0; row < 5; row++) {
+    uint8_t bits = rows_raw[row] = scan_row(row);
+    if (row == 4) {
+      knob_sample(KNOB_RATE, (bits >> 1) & 1, bits & 1, now);
+      break;
+    }
+    for (int pair = 0; pair < 4; pair++) {
+      knob_sample(row_group[row] * 4 + 3 - pair, (bits >> (pair * 2)) & 1, (bits >> (pair * 2 + 1)) & 1, now);
+    }
+  }
 }
 
 void board_panel_scan(PanelEvents* events) {
   memset(events, 0, sizeof(*events));
-  GPIO_BSRR(GPIOC) = 0xFF00;  // pull-ups (the LED bus changes them)
-  for (int row = 0; row < 4; row++) {
-    uint8_t bits = scan_row(row);
-    for (int pair = 0; pair < 4; pair++) {
-      int knob = row_group[row] * 4 + 3 - pair;
-      events->knobs[knob] += decode(knob, (bits >> (pair * 2)) & 1, (bits >> (pair * 2 + 1)) & 1);
-    }
-  }
-  uint8_t bits = scan_row(4);
-  events->knobs[KNOB_RATE] += decode(KNOB_RATE, (bits >> 1) & 1, bits & 1);
+  board_knobs_poll();
+  memcpy(events->knobs, knob_clicks, sizeof(knob_clicks));
+  memset(knob_clicks, 0, sizeof(knob_clicks));
 
   // buttons count once they read the same 3 times in a row
-  bits = scan_row(5);
+  GPIO_BSRR(GPIOC) = 0xFF00;
+  uint8_t bits = rows_raw[5] = scan_row(5);
   if (bits != buttons_raw) {
     buttons_raw = bits;
     buttons_count = 0;
@@ -316,8 +406,13 @@ void board_flash_write_page(uint32_t address, const void* data, uint32_t length)
     return;
   }
   const uint8_t* bytes = data;
-  FLASH_KEYR = 0x45670123;
-  FLASH_KEYR = 0xCDEF89AB;
+  RCC_CR |= 1u << 0;  // the flash needs the internal clock on to erase and program
+  while (!(RCC_CR & (1u << 1))) {
+  }
+  if (FLASH_CR & 0x80) {  // unlocking it again when it's not locked is a fault
+    FLASH_KEYR = 0x45670123;
+    FLASH_KEYR = 0xCDEF89AB;
+  }
   FLASH_CR = 2;  // page erase
   FLASH_AR = address;
   FLASH_CR = 2 | 0x40;
@@ -331,23 +426,59 @@ void board_flash_write_page(uint32_t address, const void* data, uint32_t length)
   FLASH_CR = 0x80;  // lock
 }
 
-void board_reboot_to_bootloader(void) {
-  static uint8_t page[1024];
-  memcpy(page, (const void*)UPDATE_FLAG_PAGE, sizeof(page));
-  memcpy(page, update_flag, sizeof(update_flag));
+void board_restart(int to_bootloader) {
   irq_off();
-  board_flash_write_page(UPDATE_FLAG_PAGE, page, sizeof(page));
-  GPIO_BRR(GPIOA) = 1u << 8;  // disconnect from USB
+  if (to_bootloader) {
+    static uint8_t page[1024];
+    memcpy(page, (const void*)UPDATE_FLAG_PAGE, sizeof(page));
+    memcpy(page, update_flag, sizeof(update_flag));
+    board_flash_write_page(UPDATE_FLAG_PAGE, page, sizeof(page));
+  }
+  GPIO_BRR(GPIOA) = 1u << 8;  // disconnect from USB, so the computer sees it go
   board_delay_us(50000);
   SCB_AIRCR = 0x05FA0004;
   for (;;) {
   }
 }
 
+// Light the first n pads red, without needing anything else set up: shows how far start-up got.
+void board_stage(int n) {
+  board_boot.stage = n;
+#ifdef BOOT_STAGES
+  RCC_APB2ENR |= (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5);
+  AFIO_MAPR = (2u << 24) | (3u << 10);                                   // frees PA15 from JTAG
+  GPIO_BSRR(GPIOB) = 1u << 2;                                            // PB2 high, as stock
+  GPIO_CRL(GPIOB) = (GPIO_CRL(GPIOB) & ~(0xF0Fu << 8)) | (0x303u << 8);  // PB2, PB5
+  GPIO_CRH(GPIOB) = (GPIO_CRH(GPIOB) & ~0xFu) | 0x3u;                    // PB8
+  GPIO_CRH(GPIOA) = (GPIO_CRH(GPIOA) & ~0xF0000F00u) | 0x30000300u;      // PA10, PA15
+  GPIO_CRL(GPIOD) = (GPIO_CRL(GPIOD) & ~(0xFu << 8)) | (0x3u << 8);      // PD2
+  GPIO_CRH(GPIOC) = 0x33333333;                                          // PC8-15
+  for (int i = 0; i < 5; i++) {
+    uint8_t bits = 0xFF;  // 0 lights an LED
+    for (int pad = i * 4; pad < i * 4 + 4 && i < 4; pad++) {
+      if (pad < n) {
+        bits &= ~(1u << ((pad % 4) * 2));
+      }
+    }
+    GPIO_BRR(latch[i].port) = 1u << latch[i].pin;
+    GPIO_BSRR(GPIOC) = ((uint32_t)bits << 8) | ((uint32_t)(uint8_t)~bits << 24);
+    board_delay_us(1);
+    GPIO_BSRR(latch[i].port) = 1u << latch[i].pin;
+  }
+  GPIO_CRH(GPIOC) = 0x88888888;  // back to the panel's columns, pulled up
+  GPIO_BSRR(GPIOC) = 0xFF00;
+#endif
+}
+
 void board_init(void) {
   clock_init();
+  board_stage(6);
   gpio_init();
+  board_stage(7);
   pads_init();
+  board_stage(8);
   timers_init();
+  board_stage(9);
   din_init();
+  board_stage(10);
 }

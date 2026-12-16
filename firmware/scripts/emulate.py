@@ -12,6 +12,7 @@ Only the hardware the firmware uses is pretend, and only as well as these tests 
 firmware does with the hardware, it can't check that the hardware is what we think it is.
 """
 
+import os
 import struct
 import sys
 import unittest
@@ -92,13 +93,26 @@ class BeatStep:
     uc.mmio_map(0x40000000, 0x30000, self._mmio_read, None, self._mmio_write, None)
     uc.mem_map(0xE0000000, 0x100000)
     uc.mem_write(FLASH, bytes(flash) if flash else b'\xff' * FLASH_SIZE)
-    for address, data in elf_load(elf):
-      uc.mem_write(address, data)
+    # boot what gets flashed: the .led next to the ELF (the ELF is only for symbols), so packing is tested too
+    led = os.path.join(os.path.dirname(ELF), 'beatstep.led')
+    if os.path.exists(led):
+      sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tools'))
+      import beatstep
+
+      with open(led) as f:
+        uc.mem_write(FLASH + 0x2000, beatstep.read_image(beatstep.parse_frames(f.read())))
+      for address, data in elf_load(elf):
+        if address >= RAM:
+          uc.mem_write(address, data)
+    else:
+      for address, data in elf_load(elf):
+        uc.mem_write(address, data)
     uc.mem_write(RAM, b'\xa5' * RAM_SIZE)
 
     self.din = bytearray()
     self.latch = [None] * 5
     self.closed = set()  # (row, column) of the panel matrix that are closed
+    self.knob_positions = {}
     self.flash_writes = set()
     self.erased = []
     self.reset = False
@@ -116,7 +130,7 @@ class BeatStep:
     self.booting = True
     self._run(reset, 50_000_000)
     self.booting = False
-    assert uc.reg_read(UC_ARM_REG_PC) == self.sym['app_poll'], 'did not boot'
+    assert self.reset or uc.reg_read(UC_ARM_REG_PC) == self.sym['app_poll'], 'did not boot'
 
   # running
 
@@ -199,7 +213,8 @@ class BeatStep:
   def _read(self, address):
     value = self.regs.get(address, 0)
     if address == 0x40021000:  # RCC_CR: clocks are ready as soon as they're on
-      value = (value & ~((1 << 17) | (1 << 25))) | ((value >> 16 & 1) << 17) | ((value >> 24 & 1) << 25)
+      ready = (1 << 1) | (1 << 17) | (1 << 25)
+      value = (value & ~ready) | (value << 1 & ready)
     elif address == 0x40021004:  # RCC_CFGR: switched to the clock asked for
       value = (value & ~0xC) | ((value & 3) << 2)
     elif address == 0x40012408:  # ADC1_CR2: calibration is done
@@ -289,17 +304,45 @@ class BeatStep:
     self.button(button, True)
     self.button(button, False)
 
-  def turn_rate(self, clicks):
-    """The LEVEL/RATE encoder: row 4, A is column 1, B is column 0. One cycle is one click."""
-    a, b = (4, 1), (4, 0)
-    cw = [{a}, {a, b}, {b}, set()]
-    ccw = [{b}, {a, b}, {a}, set()]
-    for _ in range(abs(clicks)):
-      for closed in cw if clicks > 0 else ccw:
-        self.closed -= {a, b}
-        self.closed |= closed
+  def _set_encoder(self, contacts, state):
+    """state: bit 1 = A closed, bit 0 = B closed."""
+    a, b = contacts
+    self.closed -= {a, b}
+    self.closed |= {c for c, bit in ((a, 2), (b, 1)) if state & bit}
+
+  def _walk(self, contacts, state, path, bounce):
+    """Go through the states in path. Each change bounces that many times first, like the real contacts
+    do, then holds for 5ms. Returns where it ends up."""
+    for new in path:
+      for i in range(bounce * 2):
+        self._set_encoder(contacts, state if i % 2 else new)
         self.ms(1)
-      self.ms(50)  # slowly, so it doesn't speed up
+      self._set_encoder(contacts, new)
+      self.ms(5)
+      state = new
+    self.ms(200)  # slowly, so it doesn't speed up
+    return state
+
+  def turn_rate(self, clicks, bounce=0):
+    """The LEVEL/RATE encoder: row 4, A is column 1, B is column 0."""
+    self._turn(((4, 1), (4, 0)), clicks, bounce)
+
+  def turn_knob(self, knob, clicks, bounce=0):
+    """Knobs 1-16 (0-15 here): A is the even column of their pair, B the odd one."""
+    row = [1, 3, 0, 2].index(knob // 4)
+    pair = 3 - knob % 4
+    self._turn(((row, pair * 2), (row, pair * 2 + 1)), clicks, bounce)
+
+  def _turn(self, contacts, clicks, bounce):
+    """Half a cycle a click (clockwise, A closes first), from wherever it was left."""
+    position = self.knob_positions.get(contacts, 0)
+    for _ in range(abs(clicks)):
+      if clicks > 0:
+        path = [2, 3] if position == 0 else [1, 0]
+      else:
+        path = [1, 3] if position == 0 else [2, 0]
+      position = self._walk(contacts, position, path, bounce)
+    self.knob_positions[contacts] = position
 
   def leds(self):
     """Lit pads as (red, blue) sets, and the button latch (0 lights)."""
@@ -460,6 +503,18 @@ class FirmwareTest(unittest.TestCase):
     self.assertEqual(din[:2], bytes([0x99, 36]))
     self.assertIn(bytes([0x89, 36, 0]), din)
 
+  def test_knobs_set_velocity(self):
+    b = self.b
+    b.ms(10)
+    b.hit(0)  # a step to play
+    b.turn_knob(0, 3, bounce=8)  # 4 a click, from 100
+    b.turn_knob(0, -1, bounce=8)
+    b.take_din()
+    b.tap(PLAY)
+    b.interrupt('TIM2_IRQHandler')
+    b.ms(1)
+    self.assertIn(bytes([0x99, 36, 108]), b.take_din())
+
   def test_play_sends_clock_and_notes(self):
     b = self.b
     b.ms(10)
@@ -482,6 +537,11 @@ class FirmwareTest(unittest.TestCase):
     self.assertEqual(b.word(0x4000002C), 250000 // 123 - 1)
     b.turn_rate(-1)
     self.assertEqual(b.word(0x4000002C), 250000 // 122 - 1)
+    # the real contacts bounce a lot: that mustn't count
+    b.turn_rate(2, bounce=10)
+    self.assertEqual(b.word(0x4000002C), 250000 // 124 - 1)
+    b.turn_rate(-4, bounce=10)
+    self.assertEqual(b.word(0x4000002C), 250000 // 120 - 1)
 
   def test_saves_and_loads_the_song(self):
     b = self.b
@@ -537,10 +597,10 @@ class FirmwareTest(unittest.TestCase):
     # read flash: the start of the app is the vector table
     b.sysex_from_host(bytes([0xF0, 0x7D, 0x42, 0x53, 0x02, 0x00, 0x40, 0x00, 0x40, 0x00, 4, 0xF7]))
     reply = b.take_sysex()
-    self.assertEqual(
-      reply[:12], bytes([0xF0, 0x7D, 0x42, 0x53, 0x02, 0x00, 0x40, 0x00, 0x40, 0x00, 4, 0xF7])[:11] + bytes([4])
-    )
-    data = reply[12:-1]
+    # the reply is the request, then the bytes as nibbles
+    self.assertEqual(reply[:11], bytes([0xF0, 0x7D, 0x42, 0x53, 0x02, 0x00, 0x40, 0x00, 0x40, 0x00, 4]))
+    self.assertEqual(len(reply), 11 + 8 + 1)
+    data = reply[11:-1]
     self.assertEqual(bytes(data[i] | data[i + 1] << 4 for i in range(0, 8, 2)), bytes(b.uc.mem_read(0x08002000, 4)))
 
   def test_external_clock(self):
@@ -568,6 +628,17 @@ class FirmwareTest(unittest.TestCase):
     self.assertEqual(page[0x200:0x204], b'keep')
     self.assertFalse(b.odr[GPIOA] >> 8 & 1, 'USB pull-up is off')
     self.assertEqual(b.flash_writes, {FLAG_PAGE})
+
+  def test_restart_request_restarts(self):
+    b = BeatStep()
+    b.enumerate()
+    b.ms(5)
+    b.take_usb()
+    b.sysex_from_host(bytes([0xF0, 0x7D, 0x42, 0x53, 0x03, 0xF7]))
+    self.assertTrue(b.reset)
+    self.assertEqual(b.take_sysex(), bytes([0xF0, 0x7D, 0x42, 0x53, 0x03, 0xF7]))
+    self.assertFalse(b.odr[GPIOA] >> 8 & 1, 'USB pull-up is off')
+    self.assertEqual(b.flash_writes, set(), 'the update flag is left alone')
 
 
 if __name__ == '__main__':

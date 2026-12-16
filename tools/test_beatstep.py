@@ -22,12 +22,14 @@ STOCK = os.environ.get('BEATSTEP_STOCK')  # path to Arturia's 1.2.0.3 .led, for 
 
 
 def app(size):
-  return bytes((i * 7 + 3) & 0xFF for i in range(size))
+  """A fake app: a vector table (stack pointer, reset handler) then filler."""
+  head = (0x20005000).to_bytes(4, 'little') + (0x08002009).to_bytes(4, 'little')
+  return (head + bytes((i * 7 + 3) & 0xFF for i in range(size)))[:size]
 
 
 class LedTest(unittest.TestCase):
   def test_pack_unpack(self):
-    for size in (1, 1000, 1024, 5000, bs.APP_END - bs.APP_START - 2):
+    for size in (12, 1000, 1024, 5000, bs.APP_END - bs.APP_START - 2):
       frames, image = bs.pack(app(size))
       text = bs.join_frames(frames)
       frames2, image2 = bs.load_led(text)
@@ -35,6 +37,14 @@ class LedTest(unittest.TestCase):
       self.assertEqual(image[:size], app(size))
       self.assertEqual(image[size:-2], b'\xff' * (len(image) - size - 2))
       self.assertEqual(bs.sum16(image[:-2]), int.from_bytes(image[-2:], 'little'))
+
+  def test_refuses_what_is_not_an_app(self):
+    with self.assertRaisesRegex(bs.LedError, 'ELF'):
+      bs.pack(b'\x7fELF' + app(1000)[4:])
+    with self.assertRaisesRegex(bs.LedError, 'stack pointer'):
+      bs.pack(b'\x00' * 1000)
+    with self.assertRaisesRegex(bs.LedError, 'reset handler'):
+      bs.pack(app(8)[:4] + (0x08000101).to_bytes(4, 'little') + b'\x00' * 100)
 
   def test_layout_is_like_stock(self):
     frames, _ = bs.pack(app(3000))
@@ -90,6 +100,7 @@ class PretendBeatStep:
     self.plug('Arturia BeatStep', self.app)
 
   def plug(self, name, handler):
+    bs.RESTART_TO_LOOK = False
     self.unplug()
     out = self.mido.open_output(name, virtual=True)
     self.ports = [out, self.mido.open_input(name, virtual=True, callback=lambda m: handler(m, out))]
