@@ -11,6 +11,8 @@
 #define CMD_RESTART 0x03
 #define CMD_MONITOR 0x04  // F0 7D 42 53 04 on/off F7, see docs/midi.md
 #define CMD_KNOB 0x05     // what monitoring sends for each knob turned
+#define CMD_FILL 0x06     // F0 7D 42 53 06 o0 o1 [bytes as nibbles] F7: put bytes in the page buffer
+#define CMD_WRITE 0x07    // F0 7D 42 53 07 a0-a4 F7: write the page buffer to a storage page
 
 static uint8_t version_major, version_minor;
 static int monitoring;
@@ -69,7 +71,7 @@ void beatstep_restart(int to_bootloader) {
 
 // SysEx from the computer
 
-static uint8_t sysex[64];
+static uint8_t sysex[8 + 64 * 2 + 1];
 static int sysex_length;  // -1 while ignoring one that's too long
 
 static int sysex_is(const uint8_t* bytes, int length) { return sysex_length == length && !memcmp(sysex, bytes, length); }
@@ -100,6 +102,49 @@ static void read_memory(void) {
   midi_send_usb(out, 12 + n * 2);
 }
 
+// writing storage, for tools/beatstep.py restore: like the bootloader, a 1KB buffer, then a page write
+static uint8_t page[1024];
+static int page_used;
+
+static void fill_page(void) {
+  int offset = sysex[5] | sysex[6] << 7;
+  int n = (sysex_length - 8) / 2;
+  if ((sysex_length - 8) % 2 || n < 1 || offset + n > (int)sizeof(page)) {
+    return;
+  }
+  if (!page_used) {
+    memset(page, 0xFF, sizeof(page));
+    page_used = 1;
+  }
+  for (int i = 0; i < n; i++) {
+    page[offset + i] = (sysex[7 + i * 2] & 0x0F) | sysex[8 + i * 2] << 4;
+  }
+  const uint8_t out[] = {0xF0, SYSEX_ID, CMD_FILL, sysex[5], sysex[6], 0xF7};
+  midi_send_usb(out, sizeof(out));
+}
+
+static void write_page(void) {
+  uint32_t address = 0;
+  for (int i = 0; i < 5; i++) {
+    address |= (uint32_t)sysex[5 + i] << (7 * i);
+  }
+  int ok = 0;
+  if (address % sizeof(page) == 0 && address >= BOARD_STORAGE_START && address < BOARD_STORAGE_END) {
+    if (!page_used) {
+      memset(page, 0xFF, sizeof(page));
+    }
+    storage_freeze();  // what's running must not save over it
+    board_flash_write_page(address, page, sizeof(page));
+    ok = !memcmp((const void*)address, page, sizeof(page));
+  }
+  page_used = 0;
+  uint8_t out[12];
+  memcpy(out, sysex, 10);
+  out[10] = ok;
+  out[11] = 0xF7;
+  midi_send_usb(out, sizeof(out));
+}
+
 static void on_sysex(void) {
   // stock's "get ready for an update": Arturia's MIDI Control Center and tools/beatstep.py send it
   static const uint8_t update[] = {0xF0, 0x5A, 0x57, 0x6E, 0x28, 0x3C, 0x4E, 0x3C, 0xF7};
@@ -125,6 +170,10 @@ static void on_sysex(void) {
     midi_send_usb(out, sizeof(out));
   } else if (ours(12, CMD_READ)) {
     read_memory();
+  } else if (ours(sysex_length, CMD_FILL) && sysex_length >= 10) {
+    fill_page();
+  } else if (ours(11, CMD_WRITE)) {
+    write_page();
   } else {
     app_sysex(sysex, sysex_length);
   }

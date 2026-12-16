@@ -63,7 +63,7 @@ The library sets up the rest: no framework, its own start-up code and linker scr
 | `beatstep.h` | `beatstep_init`, `beatstep_poll` (panel, pads and MIDI, once a ms), `midi_send`, and the `app_` functions for MIDI in |
 | `board.h`    | the hardware: buttons, knobs, LEDs, pad pressure, MIDI out jack, CV/Gate, a 24 PPQN clock, flash, restarting          |
 | `pads.h`     | pad hits with velocity (`beatstep_poll` does it for you)                                                              |
-| `storage.h`  | saving: one record of up to 1012 bytes, kept safe from losing power while saving                                      |
+| `storage.h`  | saving: one record of up to 4084 bytes, kept safe from losing power while saving                                      |
 | `usb_midi.h` | USB-MIDI packets, if you'd rather not use `midi_send` and `app_midi`                                                  |
 
 [docs/hardware.md](../../../docs/hardware.md) says what's wired to what, and [docs/midi.md](../../../docs/midi.md) has the MIDI.

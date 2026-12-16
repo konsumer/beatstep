@@ -502,6 +502,27 @@ class BootTest(unittest.TestCase):
     self.assertTrue(b.reset, 'restarted')
     self.assertEqual(bytes(b.uc.mem_read(FLAG_PAGE, 8)), bytes([0x55, 0x5A, 0xA5, 0xAA, 0x59, 0x95, 0x3A, 0xA3]))
 
+  def test_restores_storage(self):
+    b = BeatStep()
+    b.ms(5)
+    b.enumerate()
+    data = bytes(range(256)) * 4
+    address = STORAGE + 0x400
+    for offset in range(0, 0x400, 64):
+      chunk = b''.join(bytes([x & 0x0F, x >> 4]) for x in data[offset : offset + 64])
+      b.sysex_from_host(bytes([0xF0, 0x7D, 0x42, 0x53, 0x06, offset & 0x7F, offset >> 7]) + chunk + b'\xf7')
+      self.assertEqual(b.take_sysex(), bytes([0xF0, 0x7D, 0x42, 0x53, 0x06, offset & 0x7F, offset >> 7, 0xF7]))
+    to = bytes((address >> (7 * i)) & 0x7F for i in range(5))
+    b.sysex_from_host(bytes([0xF0, 0x7D, 0x42, 0x53, 0x07]) + to + b'\xf7')
+    self.assertEqual(b.take_sysex(), bytes([0xF0, 0x7D, 0x42, 0x53, 0x07]) + to + bytes([1, 0xF7]))
+    self.assertEqual(bytes(b.uc.mem_read(address, 0x400)), data)
+    # nowhere but storage: not the app, nor the update flag
+    for address in (0x08002000, FLAG_PAGE):
+      to = bytes((address >> (7 * i)) & 0x7F for i in range(5))
+      b.sysex_from_host(bytes([0xF0, 0x7D, 0x42, 0x53, 0x07]) + to + b'\xf7')
+      self.assertEqual(b.take_sysex()[-2], 0)
+    self.assertEqual(b.flash_writes, {STORAGE + 0x400})
+
 
 def main():
   """Runs the tests in __main__ on the ELF given on the command line."""

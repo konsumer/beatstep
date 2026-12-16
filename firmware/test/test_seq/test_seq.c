@@ -85,7 +85,8 @@ static void test_defaults(void) {
   start();
   TEST_ASSERT_TRUE(tempo == 120);
   TEST_ASSERT_TRUE(s.song.channel == 9);
-  TEST_ASSERT_TRUE(s.song.velocity[0] == 100);
+  TEST_ASSERT_TRUE(s.song.notes[3] == FIRST_NOTE + 3);
+  TEST_ASSERT_TRUE(seq_velocity(seq_level(&s.song, 0, 0, 0)) == 100);
   Leds l;
   seq_leds(&s, &l);
   TEST_ASSERT_TRUE(l.red == 0 && l.blue == 0);
@@ -96,10 +97,13 @@ static void test_toggle_steps_and_preview(void) {
   start();
   seq_pad(&s, 3, 90, 0);
   TEST_ASSERT_TRUE(s.song.steps[0][0] == 1u << 3);
-  // previews track 1 with the pad's velocity, until it's let go
-  TEST_ASSERT_TRUE(midi_length == 3 && midi[0] == 0x99 && midi[1] == FIRST_NOTE && midi[2] == 90);
+  // previews the step as it plays: its own velocity, for half a step (62ms at 120 BPM)
+  TEST_ASSERT_TRUE(midi_length == 3 && midi[0] == 0x99 && midi[1] == FIRST_NOTE && midi[2] == 100);
   midi_length = 0;
   seq_pad_release(&s, 3);
+  seq_poll(&s, 61);
+  TEST_ASSERT_TRUE(midi_length == 0);
+  seq_poll(&s, 62);
   TEST_ASSERT_TRUE(midi_length == 3 && midi[0] == 0x89);
   midi_length = 0;
   pad(3);
@@ -250,12 +254,146 @@ static void test_live_mode(void) {
   TEST_ASSERT_TRUE(l.mode_red && !l.mode_blue);
 }
 
-static void test_knobs(void) {
+// notes started since the last call, as (note, velocity) pairs
+static int take_hits(uint8_t* out) {
+  int n = 0;
+  for (int i = 0; i < midi_length;) {
+    if (midi[i] >= 0xF8) {
+      i++;
+      continue;
+    }
+    if ((midi[i] & 0xF0) == 0x90) {
+      out[n * 2] = midi[i + 1];
+      out[n * 2 + 1] = midi[i + 2];
+      n++;
+    }
+    i += 3;
+  }
+  midi_length = 0;
+  return n;
+}
+
+static void test_knob_sets_step_velocity(void) {
   start();
-  seq_knob(&s, 3, -5, 0);
-  TEST_ASSERT_TRUE(s.song.velocity[3] == 80);
-  seq_knob(&s, 3, 100, 0);
-  TEST_ASSERT_TRUE(s.song.velocity[3] == 127);
+  pad(3);
+  midi_length = 0;
+  seq_knob(&s, 3, 2, 100);  // knob 4 is step 4
+  uint8_t h[32];
+  TEST_ASSERT_TRUE(take_hits(h) == 1 && h[0] == FIRST_NOTE && h[1] == 120);  // you hear it
+  TEST_ASSERT_TRUE(seq_level(&s.song, 0, 0, 3) == DEFAULT_LEVEL + 2);
+  TEST_ASSERT_TRUE(seq_level(&s.song, 0, 0, 2) == DEFAULT_LEVEL);
+  seq_knob(&s, 3, 100, 200);
+  TEST_ASSERT_TRUE(seq_level(&s.song, 0, 0, 3) == LEVELS - 1);
+  seq_knob(&s, 3, -100, 300);
+  TEST_ASSERT_TRUE(seq_level(&s.song, 0, 0, 3) == 0);
+  // plays with it
+  tap(BUTTON_PLAY);
+  for (int i = 0; i < 3; i++) {
+    step();
+  }
+  midi_length = 0;
+  seq_clock(&s);
+  TEST_ASSERT_TRUE(take_hits(h) == 1 && h[1] == seq_velocity(0));
+  // a step turned off is blank again
+  tap(BUTTON_STOP);
+  pad(3);
+  TEST_ASSERT_TRUE(seq_level(&s.song, 0, 0, 3) == DEFAULT_LEVEL);
+  // only for this track
+  hold_pad(BUTTON_STOP, 1);
+  seq_knob(&s, 0, 1, 400);
+  TEST_ASSERT_TRUE(seq_level(&s.song, 0, 1, 0) == DEFAULT_LEVEL + 1 && seq_level(&s.song, 0, 0, 0) == DEFAULT_LEVEL);
+}
+
+static void test_ratchets(void) {
+  start();
+  pad(0);
+  pad(1);
+  seq_button(&s, BUTTON_SHIFT, 1);
+  seq_knob(&s, 0, 1, 0);  // 2 hits
+  seq_knob(&s, 1, 5, 0);  // 6 hits
+  seq_button(&s, BUTTON_SHIFT, 0);
+  TEST_ASSERT_TRUE(s.song.pattern == 0);  // SHIFT + knob doesn't pick a pattern
+  TEST_ASSERT_TRUE(seq_hits(seq_ratchet(&s.song, 0, 0, 0)) == 2 && seq_hits(seq_ratchet(&s.song, 0, 0, 1)) == 6);
+  tap(BUTTON_PLAY);
+  midi_length = 0;
+  uint8_t h[32];
+  int at[6], n = 0;
+  for (int t = 0; t < TICKS_PER_STEP; t++) {
+    seq_clock(&s);
+    if (take_hits(h)) {
+      at[n++] = t;
+    }
+  }
+  TEST_ASSERT_TRUE(n == 2 && at[0] == 0 && at[1] == 3);
+  for (int t = 0; t < TICKS_PER_STEP; t++) {
+    seq_clock(&s);
+    n += take_hits(h);
+  }
+  TEST_ASSERT_TRUE(n == 2 + 6);
+  // every note ends before the next
+  start();
+  pad(0);
+  seq_button(&s, BUTTON_SHIFT, 1);
+  seq_knob(&s, 0, 3, 0);
+  seq_button(&s, BUTTON_SHIFT, 0);
+  tap(BUTTON_PLAY);
+  midi_length = 0;
+  for (int t = 0; t < TICKS_PER_STEP * 2; t++) {
+    seq_clock(&s);
+  }
+  int on = 0;
+  for (int i = 0; i < midi_length; i++) {
+    if (midi[i] == 0x99) {
+      TEST_ASSERT_TRUE(!on);
+      on = 1;
+    } else if (midi[i] == 0x89) {
+      on = 0;
+    }
+  }
+  TEST_ASSERT_TRUE(!on);
+}
+
+static void test_ratchet_preview(void) {
+  start();
+  pad(0);
+  seq_poll(&s, 500);  // its own preview is over
+  seq_button(&s, BUTTON_SHIFT, 1);
+  midi_length = 0;
+  seq_knob(&s, 0, 2, 1000);  // 3 hits, in a step of 125ms
+  seq_button(&s, BUTTON_SHIFT, 0);
+  int first = count(0x99);
+  for (uint32_t t = 1000; t < 1200; t++) {
+    seq_poll(&s, t);
+  }
+  TEST_ASSERT_TRUE(first == 1 && count(0x99) == 3 && count(0x89) == 3);
+}
+
+static void test_stop_knob_sets_note(void) {
+  start();
+  tap(BUTTON_PLAY);
+  seq_button(&s, BUTTON_STOP, 1);
+  midi_length = 0;
+  seq_knob(&s, 2, -3, 0);
+  uint8_t h[32];
+  TEST_ASSERT_TRUE(take_hits(h) == 1 && h[0] == FIRST_NOTE + 2 - 3);
+  seq_button(&s, BUTTON_STOP, 0);
+  TEST_ASSERT_TRUE(s.playing);  // STOP + knob doesn't stop
+  TEST_ASSERT_TRUE(s.song.notes[2] == FIRST_NOTE - 1 && s.song.track == 0);
+  hold_pad(BUTTON_STOP, 2);
+  pad(0);
+  tap(BUTTON_STOP);
+  tap(BUTTON_PLAY);
+  midi_length = 0;
+  seq_clock(&s);
+  TEST_ASSERT_TRUE(take_hits(h) == 1 && h[0] == FIRST_NOTE - 1);
+  seq_clock(&s);
+  seq_clock(&s);
+  seq_clock(&s);
+  TEST_ASSERT_TRUE(midi_length == 6 && midi[3] == 0x89 && midi[4] == FIRST_NOTE - 1);  // after 3 clocks
+}
+
+static void test_rate_knob(void) {
+  start();
   seq_knob(&s, KNOB_RATE, 1, 10);  // the first turn isn't fast, even right after starting
   TEST_ASSERT_TRUE(tempo == 121);
   seq_knob(&s, KNOB_RATE, 1, 1000);
@@ -264,12 +402,6 @@ static void test_knobs(void) {
   TEST_ASSERT_TRUE(tempo == 127);
   seq_knob(&s, KNOB_RATE, -100, 2000);
   TEST_ASSERT_TRUE(tempo == MIN_BPM);
-  pad(0);
-  tap(BUTTON_PLAY);
-  TEST_ASSERT_TRUE(s.song.velocity[0] == 100);
-  midi_length = 0;
-  seq_clock(&s);
-  TEST_ASSERT_TRUE(midi[1] == 0x99 && midi[3] == 100);
 }
 
 static void test_saves_when_stopped(void) {
@@ -281,6 +413,7 @@ static void test_saves_when_stopped(void) {
   TEST_ASSERT_TRUE(saves == 1 && saved.steps[0][0] == 1);
   seq_poll(&s, 10000);
   TEST_ASSERT_TRUE(saves == 1);
+  seq_knob(&s, 1, 1, 20000);
   seq_pad(&s, 1, 100, 20000);
   tap(BUTTON_PLAY);
   seq_poll(&s, 30000);
@@ -291,7 +424,9 @@ static void test_saves_when_stopped(void) {
 
   Seq again;
   seq_init(&again, &saved);
-  TEST_ASSERT_TRUE(again.song.steps[0][0] == 3);
+  TEST_ASSERT_TRUE(again.song.steps[0][0] == 3 && seq_level(&again.song, 0, 0, 1) == DEFAULT_LEVEL + 1);
+  seq_init(&again, &again.song);  // loading in place
+  TEST_ASSERT_TRUE(again.song.steps[0][0] == 3 && seq_level(&again.song, 0, 0, 1) == DEFAULT_LEVEL + 1);
 }
 
 static void test_external_clock(void) {
@@ -340,7 +475,11 @@ int main(void) {
   RUN_TEST(test_tracks_patterns_channels);
   RUN_TEST(test_copy_and_clear);
   RUN_TEST(test_live_mode);
-  RUN_TEST(test_knobs);
+  RUN_TEST(test_knob_sets_step_velocity);
+  RUN_TEST(test_ratchets);
+  RUN_TEST(test_ratchet_preview);
+  RUN_TEST(test_stop_knob_sets_note);
+  RUN_TEST(test_rate_knob);
   RUN_TEST(test_saves_when_stopped);
   RUN_TEST(test_external_clock);
   RUN_TEST(test_bad_save_is_ignored);

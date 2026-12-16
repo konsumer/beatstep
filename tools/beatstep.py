@@ -12,6 +12,8 @@
   beatstep.py monitor                  show the panel's raw buttons and knobs, with this repo's firmware
   beatstep.py restart [--update]       restart it (into update mode), with this repo's firmware
   beatstep.py read dump.bin            read flash off a BeatStep running this repo's firmware
+  beatstep.py backup songs.bin         save everything it keeps (songs, and stock's memories), with this repo's firmware
+  beatstep.py restore songs.bin        put a backup back, with this repo's firmware
   beatstep.py stock [file.led]         download Arturia's firmware 1.2.0.3, to go back to stock
   beatstep.py list                     list MIDI ports
 
@@ -30,6 +32,7 @@ import urllib.request
 FLASH = 0x08000000
 APP_START = 0x2000  # offsets from FLASH. The bootloader is below this, and never written
 APP_END = 0xD800  # the last 2 bytes of the app are its checksum
+STORAGE_END = 0xFC00  # after the app, up to the update flag: songs, and stock's memories (presets)
 PAGE = 0x400
 MAGIC = bytes.fromhex('6a04da31')
 
@@ -349,6 +352,12 @@ SYSEX_ID = bytes([0x7D, 0x42, 0x53])
 CMD_READ = 0x02
 CMD_RESTART = 0x03
 CMD_MONITOR = 0x04
+CMD_FILL = 0x06  # not the bootloader's CMD_BUFFER
+CMD_WRITE = 0x07
+
+
+def address7(address):
+  return bytes((address >> (7 * i)) & 0x7F for i in range(5))
 
 
 def read_flash(start, length):
@@ -361,7 +370,7 @@ def read_flash(start, length):
     while len(out) < length:
       address = start + len(out)
       n = min(64, length - len(out))
-      request = SYSEX_ID + bytes([CMD_READ]) + bytes((address >> (7 * i)) & 0x7F for i in range(5)) + bytes([n])
+      request = SYSEX_ID + bytes([CMD_READ]) + address7(address) + bytes([n])
       for _ in range(5):
         device.drain()
         device.send(request)
@@ -382,6 +391,50 @@ def read_flash(start, length):
   finally:
     device.close()
   return bytes(out)
+
+
+def backup():
+  return read_flash(FLASH + APP_END, STORAGE_END - APP_END)
+
+
+def ask(device, request, answer, seconds=1):
+  """Send request until a reply starts with answer, and return the reply."""
+  for _ in range(5):
+    device.drain()
+    device.send(request)
+    deadline = time.time() + seconds
+    while time.time() < deadline:  # skip anything else it sends, like monitor messages
+      reply = device.reply(deadline - time.time())
+      if not reply:
+        break
+      if reply[: len(answer)] == answer:
+        return reply
+  raise LedError("No answer. Restoring only works when the BeatStep is running this repo's firmware.")
+
+
+def restore(data):
+  """Write a backup back, a page at a time, then restart so the firmware loads it."""
+  if len(data) != STORAGE_END - APP_END:
+    raise LedError(f'a backup is {STORAGE_END - APP_END} bytes, that is {len(data)}')
+  mido = midi()
+  device = connect(mido)
+  if not device:
+    raise LedError('BeatStep not found. Is it plugged in?')
+  try:
+    for at in range(0, len(data), PAGE):
+      for offset in range(0, PAGE, 64):
+        chunk = data[at + offset : at + offset + 64]
+        nibbles = bytes(n for b in chunk for n in (b & 0x0F, b >> 4))
+        where = bytes([CMD_FILL, offset & 0x7F, offset >> 7])
+        ask(device, SYSEX_ID + where + nibbles, SYSEX_ID + where)
+      request = SYSEX_ID + bytes([CMD_WRITE]) + address7(FLASH + APP_END + at)
+      if ask(device, request, request, 3)[len(request)] != 1:
+        raise LedError(f'The BeatStep could not write 0x{FLASH + APP_END + at:08x}')
+      print(f'\r{(at + PAGE) * 100 // len(data)}%', end='', flush=True)
+    print()
+    device.send(SYSEX_ID + bytes([CMD_RESTART]))  # so it loads what's there now
+  finally:
+    device.close()
 
 
 def restart(update=False):
@@ -450,6 +503,19 @@ def cmd_read(args):
   with open(args.file, 'wb') as f:
     f.write(data)
   print(f'Saved {len(data)} bytes from 0x{int(args.start, 0):08x} to {args.file}')
+
+
+def cmd_backup(args):
+  data = backup()
+  with open(args.file, 'wb') as f:
+    f.write(data)
+  print(f'Saved {len(data)} bytes to {args.file}. Put it back with: beatstep.py restore {args.file}')
+
+
+def cmd_restore(args):
+  with open(args.file, 'rb') as f:
+    restore(f.read())
+  print('Restored. The BeatStep restarts to load it.')
 
 
 def cmd_monitor(args):
@@ -525,6 +591,12 @@ def main(argv=None):
   p.add_argument('--start', default='0x08000000', help='address (default: start of flash, the bootloader)')
   p.add_argument('--length', default='0x10000', help='bytes (default: all 64KB)')
   p.set_defaults(run=cmd_read)
+  p = sub.add_parser('backup', help="save songs and stock's memories to a file (needs this repo's firmware)")
+  p.add_argument('file')
+  p.set_defaults(run=cmd_backup)
+  p = sub.add_parser('restore', help="put a backup back (needs this repo's firmware)")
+  p.add_argument('file')
+  p.set_defaults(run=cmd_restore)
   p = sub.add_parser('monitor', help="show the panel's raw buttons and knobs (needs this repo's firmware)")
   p.add_argument('--seconds', type=float, default=0, help='stop after this long (default: Ctrl-C)')
   p.add_argument('--raw', action='store_true', help='also show the raw matrix whenever it changes')

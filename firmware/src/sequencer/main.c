@@ -6,9 +6,9 @@
 #include "seq.h"
 
 #define VERSION_MAJOR 0
-#define VERSION_MINOR 2
+#define VERSION_MINOR 3
 
-#define SAVE_MAGIC 0x31514553  // "SEQ1"
+#define SAVE_MAGIC 0x32514553  // "SEQ2"
 
 static Seq seq;
 
@@ -63,8 +63,7 @@ __attribute__((noinline)) void app_poll(void) {
 int main(void) {
   beatstep_init(VERSION_MAJOR, VERSION_MINOR);
   board_stage(11);
-  static Song song;
-  seq_init(&seq, storage_load(SAVE_MAGIC, &song, sizeof(song)) ? &song : 0);
+  seq_init(&seq, storage_load(SAVE_MAGIC, &seq.song, sizeof(seq.song)) ? &seq.song : 0);
   board_stage(12);
   for (;;) {
     app_poll();
