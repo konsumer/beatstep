@@ -6,7 +6,7 @@
 #include "seq.h"
 
 #define VERSION_MAJOR 0
-#define VERSION_MINOR 1
+#define VERSION_MINOR 2
 
 #define SAVE_MAGIC 0x31514553  // "SEQ1"
 
