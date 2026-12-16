@@ -1,0 +1,9 @@
+# StandardJS-like: 2 spaces, single quotes
+line-length = 120
+indent-width = 2
+
+[format]
+quote-style = "single"
+
+[lint]
+select = ["E", "F", "W"]
