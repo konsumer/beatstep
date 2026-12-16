@@ -22,6 +22,7 @@ from emulator import (  # noqa: E402
   GPIOB,
   GPIOC,
   PLAY,
+  SHIFT,
   STORAGE,
   SYNC,
   VALID,
@@ -56,21 +57,43 @@ class FirmwareTest(unittest.TestCase):
     b.take_din()
     b.hit(2)
     self.assertEqual(b.leds()[0], {2})
+    b.ms(70)  # the preview lasts half a step
     din = b.take_din()
     self.assertEqual(din[:2], bytes([0x99, 36]))
     self.assertIn(bytes([0x89, 36, 0]), din)
 
-  def test_knobs_set_velocity(self):
+  def test_knob_sets_the_steps_velocity(self):
     b = self.b
     b.ms(10)
     b.hit(0)  # a step to play
-    b.turn_knob(0, 3, bounce=8)  # 4 a click, from 100
+    b.turn_knob(0, 3, bounce=8)  # a level a click, from 4 (100)
     b.turn_knob(0, -1, bounce=8)
-    b.take_din()
+    b.ms(200)
+    self.assertIn(bytes([0x99, 36, 120]), b.take_din())  # the preview
     b.tap(PLAY)
     b.interrupt('TIM2_IRQHandler')
     b.ms(1)
-    self.assertIn(bytes([0x99, 36, 108]), b.take_din())
+    self.assertIn(bytes([0x99, 36, 120]), b.take_din())
+
+  def test_shift_knob_sets_a_ratchet(self):
+    b = self.b
+    b.ms(10)
+    b.hit(0)
+    b.ms(200)
+    b.take_din()
+    b.button(SHIFT, True)
+    b.turn_knob(0, 3, bounce=8)  # 6 hits
+    b.ms(200)
+    b.take_din()
+    b.turn_knob(0, 1, bounce=8)  # it's at the most, but you still hear it
+    b.button(SHIFT, False)
+    b.ms(200)
+    self.assertEqual(b.take_din().count(bytes([0x99, 36, 100])), 6)  # the preview
+    b.tap(PLAY)
+    for _ in range(6):
+      b.interrupt('TIM2_IRQHandler')
+      b.ms(1)
+    self.assertEqual(b.take_din().count(bytes([0x99, 36, 100])), 6)
 
   def test_play_sends_clock_and_notes(self):
     b = self.b
@@ -106,13 +129,13 @@ class FirmwareTest(unittest.TestCase):
     b.hit(5)
     b.ms(2100)
     self.assertIn(STORAGE, b.erased)
-    self.assertEqual(b.word(STORAGE), 0x31514553)
+    self.assertEqual(b.word(STORAGE), 0x32514553)
     flash = b.uc.mem_read(FLASH, FLASH_SIZE)
     again = BeatStep(flash)
     again.ms(3)
     self.assertEqual(again.leds()[0], {5})
     # only ever writes its own storage
-    self.assertEqual(b.flash_writes, {STORAGE})
+    self.assertEqual(b.flash_writes, {STORAGE + i * 0x400 for i in range(4)})
 
   def test_usb(self):
     b = self.b
@@ -138,13 +161,14 @@ class FirmwareTest(unittest.TestCase):
     b.ms(10)
     b.take_usb()
     b.hit(1)
+    b.ms(70)
     packets = b.take_usb()
     self.assertEqual(packets[0][:3], bytes([0x09, 0x99, 36]))
     self.assertEqual(packets[1], bytes([0x08, 0x89, 36, 0]))
 
     # identity, like stock but an older version
     b.sysex_from_host(bytes([0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]))
-    self.assertEqual(b.take_sysex(), bytes.fromhex('f07e00060200206b02000600000002 00f7'.replace(' ', '')))
+    self.assertEqual(b.take_sysex(), bytes.fromhex('f07e00060200206b02000600000003 00f7'.replace(' ', '')))
 
     # notes from the computer go out of the MIDI jack
     b.take_din()

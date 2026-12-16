@@ -164,5 +164,70 @@ class FlashTest(unittest.TestCase):
       device.unplug()
 
 
+class PretendFirmware:
+  """Answers reading and writing storage, like this repo's firmware."""
+
+  def __init__(self, mido):
+    self.mido = mido
+    self.flash = bytearray(b'\xff' * 0x10000)
+    self.page = bytearray(b'\xff' * bs.PAGE)
+    self.restarted = False
+    bs.RESTART_TO_LOOK = False
+    out = mido.open_output('Arturia BeatStep', virtual=True)
+    self.ports = [out, mido.open_input('Arturia BeatStep', virtual=True, callback=lambda m: self.got(m, out))]
+
+  def unplug(self):
+    for p in self.ports:
+      p.close()
+
+  def got(self, message, out):
+    d = bytes(message.data) if message.type == 'sysex' else b''
+    if d[:3] != bs.SYSEX_ID:
+      return
+    address = sum(d[4 + i] << (7 * i) for i in range(5)) if len(d) >= 9 else 0
+    if d[3] == bs.CMD_READ:
+      data = self.flash[address - bs.FLASH : address - bs.FLASH + d[9]]
+      out.send(self.mido.Message('sysex', data=d + bytes(n for b in data for n in (b & 0x0F, b >> 4))))
+    elif d[3] == bs.CMD_FILL:
+      offset = d[4] | d[5] << 7
+      data = bytes(d[6 + i] | d[7 + i] << 4 for i in range(0, len(d) - 6, 2))
+      self.page[offset : offset + len(data)] = data
+      out.send(self.mido.Message('sysex', data=d[:6]))
+    elif d[3] == bs.CMD_WRITE:
+      self.flash[address - bs.FLASH : address - bs.FLASH + bs.PAGE] = self.page
+      self.page = bytearray(b'\xff' * bs.PAGE)
+      out.send(self.mido.Message('sysex', data=d + b'\x01'))
+    elif d[3] == bs.CMD_RESTART:
+      self.restarted = True
+
+
+class BackupTest(unittest.TestCase):
+  def test_backup_and_restore(self):
+    try:
+      import mido
+
+      mido.get_input_names()
+    except Exception as e:
+      self.skipTest(f'no MIDI: {e}')
+    if bs.find_port(mido.get_input_names()):
+      self.skipTest('a BeatStep is plugged in')
+    device = PretendFirmware(mido)
+    time.sleep(0.2)
+    try:
+      songs = bytes((i * 13 + 5) & 0xFF for i in range(bs.STORAGE_END - bs.APP_END))
+      device.flash[bs.APP_END : bs.STORAGE_END] = songs
+      self.assertEqual(bs.backup(), songs)
+      device.flash[bs.APP_END : bs.STORAGE_END] = b'\xff' * len(songs)
+      bs.restore(songs)
+      self.assertEqual(bytes(device.flash[bs.APP_END : bs.STORAGE_END]), songs)
+      self.assertEqual(device.flash[bs.STORAGE_END :], b'\xff' * (0x10000 - bs.STORAGE_END))
+      time.sleep(0.2)
+      self.assertTrue(device.restarted)
+      with self.assertRaises(bs.LedError):
+        bs.restore(songs[:100])
+    finally:
+      device.unplug()
+
+
 if __name__ == '__main__':
   unittest.main(verbosity=2)

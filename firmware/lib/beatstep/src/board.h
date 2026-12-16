@@ -91,12 +91,13 @@ void board_gate(int on);
 void board_tempo(int bpm);
 int board_take_tick(void);  // 1 if a clock tick happened (and takes it)
 
-// flash pages this firmware can save in. It's where stock keeps its first 4 memories (presets).
+// flash pages this firmware can save in: everything after the app, up to the bootloader's update flag. It's
+// where stock keeps its memories (presets). tools/beatstep.py backup and restore read and write all of it.
 #define BOARD_STORAGE_START 0x0800D800
-#define BOARD_STORAGE_END 0x0800E800
+#define BOARD_STORAGE_END 0x0800FC00
 
-// The last crash, kept in flash (the last storage page) for tools/beatstep.py read --start 0x0800E400
-#define BOARD_CRASH_PAGE 0x0800E400
+// The last crash, kept in flash (the last storage page) for tools/beatstep.py read --start 0x0800F800
+#define BOARD_CRASH_PAGE 0x0800F800
 typedef struct {
   uint32_t magic;  // 'CRSH'
   uint32_t pc, lr, psr;

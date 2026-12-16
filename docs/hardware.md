@@ -15,14 +15,15 @@ STM32F103 (Cortex-M3), 64KB flash, 20KB RAM, in a 64-pin package (it has PD2). T
 
 ## Flash
 
-| address                   | what                                                                                     |
-| ------------------------- | ---------------------------------------------------------------------------------------- |
-| `0x08000000`-`0x08001FFF` | Arturia's bootloader. `.led` files can't write here, and neither does our firmware       |
-| `0x08002000`-`0x0800D7FD` | the app. Its vector table is at `0x08002000`                                             |
-| `0x0800D7FE`              | app checksum: `-sum(bytes 0x08002000..0x0800D7FD) & 0xFFFF`, little-endian               |
-| `0x0800D800`-`0x0800F9FF` | stock: 17 memories (presets) of 512 bytes. Ours saves songs in `0x0800D800`-`0x0800DFFF` |
-| `0x0800FA00`-`0x0800FBFF` | stock never uses this                                                                    |
-| `0x0800FC00`              | the update flag, see below. Only write this the way stock does                           |
+| address                   | what                                                                                                                                                                          |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0x08000000`-`0x08001FFF` | Arturia's bootloader. `.led` files can't write here, and neither does our firmware                                                                                            |
+| `0x08002000`-`0x0800D7FD` | the app. Its vector table is at `0x08002000`                                                                                                                                  |
+| `0x0800D7FE`              | app checksum: `-sum(bytes 0x08002000..0x0800D7FD) & 0xFFFF`, little-endian                                                                                                    |
+| `0x0800D800`-`0x0800F9FF` | stock: 17 memories (presets) of 512 bytes                                                                                                                                     |
+| `0x0800FA00`-`0x0800FBFF` | stock never uses this                                                                                                                                                         |
+| `0x0800D800`-`0x0800FBFF` | ours: songs in 2 slots of 4KB, written in turn (`0x0800D800`, `0x0800E800`), then the last crash at `0x0800F800`. `beatstep.py backup` and `restore` read and write all of it |
+| `0x0800FC00`              | the update flag, see below. Only write this the way stock does                                                                                                                |
 
 Flash pages are 1KB.
 
