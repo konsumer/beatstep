@@ -1,6 +1,6 @@
 {
   "name": "beatstep",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Write your own firmware for the original Arturia BeatStep: hardware, USB-MIDI, saving, and flashing over USB like Arturia's updates",
   "keywords": [
     "arturia",

@@ -306,16 +306,20 @@ void seq_button(Seq* s, int button, int down) {
   }
 }
 
+// how far a click goes: further when turned quickly
+static int accelerate(Turn* t, uint32_t now) {
+  uint32_t since = now - t->at;
+  int step = !t->turned ? 1 : since < 60 ? 5
+                          : since < 150  ? 2
+                                         : 1;
+  t->at = now;
+  t->turned = 1;
+  return step;
+}
+
 static void rate(Seq* s, int delta, uint32_t now) {
   Song* g = &s->song;
-  // faster when turned quickly
-  uint32_t since = now - s->rate_at;
-  int step = !s->rate_turned ? 1 : since < 60 ? 5
-                               : since < 150  ? 2
-                                              : 1;
-  s->rate_at = now;
-  s->rate_turned = 1;
-  int bpm = clamp(g->bpm + delta * step, MIN_BPM, MAX_BPM);
+  int bpm = clamp(g->bpm + delta * accelerate(&s->rate_turn, now), MIN_BPM, MAX_BPM);
   if (bpm != g->bpm) {
     g->bpm = bpm;
     seq_out_tempo(bpm);
@@ -323,7 +327,17 @@ static void rate(Seq* s, int delta, uint32_t now) {
   }
 }
 
-// knob n is for pad n: the step's velocity, SHIFT + knob its ratchet, STOP + knob track n's note
+// CNTRL mode: a knob is a CC, to play effects live
+static void cc(Seq* s, int knob, int delta, uint32_t now) {
+  int v = clamp(s->cc[knob] + delta * accelerate(&s->cc_turn[knob], now), 0, 127);
+  if (v != s->cc[knob]) {
+    s->cc[knob] = v;
+    send(0xB0 | s->song.channel, FIRST_CC + knob, v, 3);
+  }
+}
+
+// knob n is for pad n: the step's velocity, SHIFT + knob its ratchet, STOP + knob track n's note. In CNTRL mode,
+// it's a CC.
 void seq_knob(Seq* s, int knob, int delta, uint32_t now) {
   Song* g = &s->song;
   if (knob == KNOB_RATE) {
@@ -348,6 +362,8 @@ void seq_knob(Seq* s, int knob, int delta, uint32_t now) {
     set_ratchet(g, g->track, knob, ratchet);
     edited(s, now);
     preview_step(s, knob, now);
+  } else if (!(s->held & MODIFIERS) && s->live) {
+    cc(s, knob, delta, now);
   } else if (!(s->held & MODIFIERS)) {
     int level = clamp(seq_level(g, g->pattern, g->track, knob) + delta, 0, LEVELS - 1);
     set_level(g, g->track, knob, level);
