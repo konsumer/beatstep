@@ -80,6 +80,12 @@ void seq_pad_release(Seq* s, int pad);
 void seq_button(Seq* s, int button, int down);
 void seq_knob(Seq* s, int knob, int delta, uint32_t now);
 
+// one track of one pattern, as bytes, for the computer to get and set (see main.c): its note (all patterns
+// share it), steps (2 bytes, little-endian), levels (8 bytes) and ratchets (4 bytes), packed like in Song
+#define TRACK_BYTES 15
+void seq_track_get(const Seq* s, int pattern, int track, uint8_t* bytes);
+void seq_track_set(Seq* s, int pattern, int track, const uint8_t* bytes, uint32_t now);
+
 // a tick of the internal clock (24 per beat)
 void seq_clock(Seq* s);
 

@@ -49,7 +49,7 @@ void beatstep_restart(int to_bootloader);
 // Define these to get MIDI from the computer. They're called from beatstep_poll.
 void app_midi(const uint8_t* message, int length);   // notes, CC etc. If you don't define it, they go out the MIDI out jack
 void app_realtime(uint8_t byte);                     // clock F8, start FA, continue FB, stop FC
-void app_sysex(const uint8_t* message, int length);  // SysEx the SDK doesn't answer itself (up to 64 bytes)
+void app_sysex(const uint8_t* message, int length);  // SysEx the SDK doesn't answer itself (up to 137 bytes). F0 7D 42 53 with 10-7F after it are yours
 
 // Define it to save anything that isn't saved yet, before the SDK restarts (for an update, say).
 void app_save(void);

@@ -356,6 +356,35 @@ void seq_knob(Seq* s, int knob, int delta, uint32_t now) {
   }
 }
 
+void seq_track_get(const Seq* s, int pattern, int track, uint8_t* bytes) {
+  const Song* g = &s->song;
+  bytes[0] = g->notes[track];
+  bytes[1] = g->steps[pattern][track] & 0xFF;
+  bytes[2] = g->steps[pattern][track] >> 8;
+  memcpy(bytes + 3, g->levels[pattern][track], sizeof(g->levels[pattern][track]));
+  memcpy(bytes + 11, g->ratchets[pattern][track], sizeof(g->ratchets[pattern][track]));
+}
+
+void seq_track_set(Seq* s, int pattern, int track, const uint8_t* bytes, uint32_t now) {
+  Song* g = &s->song;
+  if (bytes[0] > 127) {
+    return;
+  }
+  for (int i = 0; i < 8; i++) {
+    if ((bytes[3 + i] & 0x0F) >= LEVELS || (bytes[3 + i] >> 4) >= LEVELS) {
+      return;
+    }
+  }
+  if (bytes[0] != g->notes[track]) {
+    note_off(s, track);
+    g->notes[track] = bytes[0];
+  }
+  g->steps[pattern][track] = bytes[1] | bytes[2] << 8;
+  memcpy(g->levels[pattern][track], bytes + 3, sizeof(g->levels[pattern][track]));
+  memcpy(g->ratchets[pattern][track], bytes + 11, sizeof(g->ratchets[pattern][track]));
+  edited(s, now);
+}
+
 void seq_clock(Seq* s) {
   if (s->external) {
     return;
